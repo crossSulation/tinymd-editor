@@ -299,12 +299,23 @@ export function Toolbar({
   // actually happening right now": the editor has DOM focus (typing, or a
   // selection even without an on-screen keyboard up), a group panel is
   // open (which deliberately blurs the view itself -- see `openGroup`
-  // below -- so `activeGroupKey` has to count on its own), or a media/
-  // code-block node is selected. Deliberately NOT gated on
-  // `toolbarSuppressed` (typing inside a code block) -- that only hides
-  // the rich formatting row (see `showRichContent` below), it doesn't mean
-  // text-editing stopped.
-  const textEditingActive = hasFocus || activeGroupKey !== null || selectedMediaType !== null;
+  // below -- so `activeGroupKey` has to count on its own), a media/
+  // code-block node is selected, or SearchBar.tsx is open. Deliberately NOT
+  // gated on `toolbarSuppressed` (typing inside a code block) -- that only
+  // hides the rich formatting row (see `showRichContent` below), it
+  // doesn't mean text-editing stopped.
+  //
+  // **`searchOpen` specifically was a real, confirmed bug, not a
+  // theoretical gap**: SearchBar.tsx's own `<input>` lives outside the
+  // ProseMirror view entirely, so focusing it to type a query moves DOM
+  // focus AWAY from the main view, making `hasFocus` false -- with nothing
+  // else here still true, that's exactly the falling-edge transition this
+  // effect treats as "the user just stopped editing text," switching
+  // straight to Draw mode out from under a user who was simply typing into
+  // Search. Fixed by having `searchOpen` itself count as "still editing
+  // text" for as long as the bar is open, same as `activeGroupKey` already
+  // does for its own deliberately-blurred panels.
+  const textEditingActive = hasFocus || activeGroupKey !== null || selectedMediaType !== null || !!searchOpen;
 
   // Mode starts in Text (opening a document should land you ready to
   // edit, not staring at pen tools) and only becomes Draw on the FALLING

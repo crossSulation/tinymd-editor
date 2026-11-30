@@ -84,6 +84,16 @@ export function SearchBar({ editor, onClose }: SearchBarProps) {
     // `valid` getter), which the plugin's decoration-building already
     // treats as "nothing to highlight" on its own.
     view.dispatch(setSearchState(view.state.tr, new SearchQuery({ search: "" })));
+    // Unlike `run()` above, refocusing the main view here IS correct --
+    // confirmed directly as a real, reported bug, not a style choice:
+    // nothing else ever returns DOM focus to the main ProseMirror view once
+    // this bar unmounts, which Toolbar.tsx's own mode derivation reads as
+    // "the user just stopped editing text" (its documented falling-edge
+    // rule) and switches straight to Draw mode -- the same root cause, and
+    // the same fix (an explicit view.focus() on close), already applied to
+    // MermaidEditorModal.tsx/CodeBlockEditorModal.tsx's own closeXEditor
+    // handlers in Editor.tsx for the identical reason.
+    view.focus();
     onClose();
   }
 
