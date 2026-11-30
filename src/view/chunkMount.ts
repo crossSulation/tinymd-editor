@@ -6,6 +6,7 @@ import type { Chunk, DocCache, DocCacheEntry } from "milkdown-chunk-editor";
 import { buildMilkdownEditor } from "./createMilkdownEditor";
 import { createCommands, type EditorCommands } from "./commands";
 import { CONTENT_REPLACE_META } from "./dirtyPlugin";
+import type { CodeBlockEditRequest } from "./codeBlockEdit";
 
 export interface MountedEditorChunk {
   /** The chunk this instance currently represents -- a live getter, not a snapshot: stays accurate across rebind() calls. */
@@ -82,6 +83,8 @@ export interface ChunkMountOptions {
    * `this.mounted` bookkeeping is guaranteed to already be in place.
    */
   onChunkReady?: (chunkId: string, editor: MilkdownEditor) => void;
+  /** Forwarded straight into buildMilkdownEditor's same-named option on every call below -- see createMilkdownEditor.ts's own doc comment. */
+  onEditCodeBlock?: (request: CodeBlockEditRequest) => void;
 }
 
 // This app's own equivalent of milkdown-chunk-editor's mountChunk: same
@@ -95,7 +98,7 @@ export interface ChunkMountOptions {
 // should reuse a live instance rather than destroy-and-recreate it (see
 // VirtualizedEditorController).
 export async function mountEditorChunk(opts: ChunkMountOptions): Promise<MountedEditorChunk> {
-  const { chunk: initialChunk, isLastChunk: initialIsLastChunk, container, placeholder, onChange, onFocus, onBlur, onContentResize, cache, onTransaction, onChunkReady } = opts;
+  const { chunk: initialChunk, isLastChunk: initialIsLastChunk, container, placeholder, onChange, onFocus, onBlur, onContentResize, cache, onTransaction, onChunkReady, onEditCodeBlock } = opts;
   // Mutable so rebind() can retarget which chunk this instance represents
   // without the onChange/onFocus/onBlur closures below going stale.
   let currentChunk = initialChunk;
@@ -255,6 +258,7 @@ export async function mountEditorChunk(opts: ChunkMountOptions): Promise<Mounted
     placeholder,
     onDocChanged: handleDocChanged,
     onTransaction: handleTransaction,
+    onEditCodeBlock,
   });
 
   try {
@@ -270,6 +274,7 @@ export async function mountEditorChunk(opts: ChunkMountOptions): Promise<Mounted
       placeholder,
       onDocChanged: handleDocChanged,
       onTransaction: handleTransaction,
+      onEditCodeBlock,
     });
     await editor.create();
   }

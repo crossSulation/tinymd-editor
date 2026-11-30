@@ -20,6 +20,8 @@ import { createPlaceholderPlugin } from "./placeholder";
 import { createClickPastEndPlugin } from "./clickPastEnd";
 import { createCodeBlockExitKeymap } from "./codeBlockExitKeymap";
 import { createCodeBlockLongPressPlugin } from "./codeBlockLongPress";
+import { scheduleCodeBlockEditButtons } from "./codeBlockEditButton";
+import type { CodeBlockEditRequest } from "./codeBlockEdit";
 import { codeWrapCompartment, wrapExtension } from "./codeBlockWrap";
 import { textColorMarkSchema, textColorRemark } from "./textColor";
 import { videoNodeSchema, videoNodeView, audioNodeSchema, audioNodeView, mediaEmbedRemark } from "./mediaEmbed";
@@ -74,6 +76,16 @@ export interface BuildMilkdownEditorOptions {
    * `view.updateState(view.state.apply(tr))` sequence, which it does.
    */
   onTransaction?: (tr: Transaction) => void;
+  /**
+   * Called when the new always-visible, every-platform "Edit" button
+   * (codeBlockEditButton.ts) injected into a code block's own chrome is
+   * clicked -- a pure read of that block's node/position at click time, no
+   * selection dispatched. Wired identically here and in chunkMount.ts (the
+   * virtualized path's own per-chunk call to this same function) so every
+   * code block gets the same affordance regardless of which path rendered
+   * it.
+   */
+  onEditCodeBlock?: (request: CodeBlockEditRequest) => void;
 }
 
 // The one plugin stack every Milkdown instance in this app is built from --
@@ -86,7 +98,7 @@ export interface BuildMilkdownEditorOptions {
 // previous inline construction) so callers keep full control over when
 // `.create()`/`.destroy()` run -- matters for React effect cleanup timing.
 export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownEditor {
-  const { mount, initialMarkdown, initialDocJson, placeholder, onMarkdownUpdated, onSelectionUpdated, onDocChanged, onTransaction } = opts;
+  const { mount, initialMarkdown, initialDocJson, placeholder, onMarkdownUpdated, onSelectionUpdated, onDocChanged, onTransaction, onEditCodeBlock } = opts;
 
   return MilkdownEditor.make()
     .config((ctx) => {
@@ -143,6 +155,13 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
           CodeMirrorView.editable.of(false),
         ],
         renderPreview: (language, content, applyPreview) => {
+          // Composed here (not a separate $prose plugin) deliberately --
+          // see codeBlockEditButton.ts's own top comment for why this slot
+          // (already shared by Mermaid/LaTeX below, since it can only hold
+          // one function at a time) turns out to be exactly the right
+          // trigger for the edit button too, not just a convenient place to
+          // add a third participant.
+          scheduleCodeBlockEditButtons(ctx, onEditCodeBlock);
           const mermaid = renderMermaidPreview(language, content, applyPreview);
           return mermaid !== null ? mermaid : renderLatexPreview(language, content);
         },

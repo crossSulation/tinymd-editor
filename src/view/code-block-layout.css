@@ -233,12 +233,15 @@
    starts every block that HAS a preview in this hidden-source state from
    the moment it mounts; since there's no slot/config hook to omit the
    toggle button's own JSX (same limitation documented throughout this app),
-   the entire `.tools` row is hidden here instead of just that button --
-   confirmed directly against the component's own render that nothing else
-   in it would stay visible anyway (LanguagePicker and the Copy button were
-   ALREADY hidden by this same selector, for the identical "nothing to pair
-   them with" reason, before this rule existed). This selector only ever
-   matches a block that has a preview: `.codemirror-host` only gets the
+   the language picker/Copy/toggle button are hidden individually below
+   instead of showing them with nothing useful to do (LanguagePicker and the
+   Copy button were ALREADY hidden by an earlier version of this selector,
+   for the identical "nothing to pair them with" reason, before this rule
+   existed) -- **updated** to no longer hide the entire `.tools` row wholesale,
+   now that codeBlockEditButton.ts's own always-visible Edit button also
+   lives in that row and stays genuinely useful regardless of preview-only
+   state; see that selector's own comment below for the current, narrower
+   hiding rule. This selector only ever matches a block that has a preview: `.codemirror-host` only gets the
    `.hidden` class when `preview.value && previewOnlyMode.value` are BOTH
    true (confirmed directly against the component's own class computation),
    and a plain code block's `preview.value` is always null -- so plain code
@@ -279,6 +282,28 @@
   padding-left: 0;
 }
 
+/* No longer a blanket `display: none` on the whole row -- codeBlockEditButton.ts's
+   always-visible "Edit" button (injected into `.tools-button-group`, same
+   as Copy) is new, genuinely useful chrome that didn't exist when the
+   comment above ("nothing else in it would stay visible anyway") was
+   written, and would otherwise disappear along with the now-still-correctly-
+   hidden language picker/Copy/preview-toggle button for any Mermaid/LaTeX
+   block (which is EVERY block with a preview, by default). `.tools` itself
+   stays visible and right-aligned so Edit lands in the block's own top-right
+   corner; everything else inside it (the language button/picker, and every
+   OTHER child of `.tools-button-group`) is hidden individually instead --
+   confirmed via CDP that Copy/the language picker stay gone exactly as
+   before, and the injected Edit button (unaffected by Vue's own rendering,
+   see codeBlockEditButton.ts) is the only visible control. */
 .milkdown .milkdown-code-block:has(.codemirror-host.hidden) .tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.milkdown .milkdown-code-block:has(.codemirror-host.hidden) .tools > :not(.tools-button-group) {
+  display: none;
+}
+
+.milkdown .milkdown-code-block:has(.codemirror-host.hidden) .tools-button-group > :not([data-code-block-edit-button]) {
   display: none;
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, type CSSProperties, type MutableRefObject } from "re
 import type { Editor as MilkdownEditor } from "@milkdown/kit/core";
 import type { Transaction } from "@milkdown/kit/prose/state";
 import { VirtualizedEditorController, type ActiveChunkEditor } from "./virtualizedEditorController";
+import type { CodeBlockEditRequest } from "./codeBlockEdit";
 
 export interface VirtualizedEditorBodyProps {
   /** Not reactive after mount -- same contract as Editor.tsx's own initialMarkdown. */
@@ -23,6 +24,8 @@ export interface VirtualizedEditorBodyProps {
    * for why the nav bar used to live here and had to move.
    */
   onPageChange?: (page: { index: number; total: number } | null) => void;
+  /** Forwarded straight into VirtualizedEditorController's own same-named option -- see createMilkdownEditor.ts's doc comment for the always-visible, every-platform code-block "Edit" button this ultimately drives. */
+  onEditCodeBlock?: (request: CodeBlockEditRequest) => void;
   /**
    * Populated with the live controller instance once mounted (and reset to
    * null on unmount) -- lets Editor.tsx call `getChunkEditor(chunkId)` on
@@ -69,6 +72,7 @@ export function VirtualizedEditorBody({
   onChunkTransaction,
   onChunkReady,
   onPageChange,
+  onEditCodeBlock,
   controllerRef: externalControllerRef,
 }: VirtualizedEditorBodyProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -83,6 +87,8 @@ export function VirtualizedEditorBody({
   onChunkReadyRef.current = onChunkReady;
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  const onEditCodeBlockRef = useRef(onEditCodeBlock);
+  onEditCodeBlockRef.current = onEditCodeBlock;
 
   useEffect(() => {
     if (!scrollerRef.current) return;
@@ -105,6 +111,7 @@ export function VirtualizedEditorBody({
       onPageChange: (index, total) => onPageChangeRef.current?.({ index, total }),
       onChunkTransaction: (chunkId, tr) => onChunkTransactionRef.current?.(chunkId, tr),
       onChunkReady: (chunkId, editor) => onChunkReadyRef.current?.(chunkId, editor),
+      onEditCodeBlock: (request) => onEditCodeBlockRef.current?.(request),
     });
     controllerRef.current = controller;
     if (externalControllerRef) externalControllerRef.current = controller;

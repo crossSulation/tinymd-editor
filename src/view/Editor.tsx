@@ -50,6 +50,22 @@ const SLASH_MENU_AVAILABLE = !isTauriAndroid();
 // collision this is gated to avoid has no equivalent on Tauri desktop).
 const FLOATING_TOOLBAR_AVAILABLE = !isTauriAndroid();
 
+// The fixed bottom Toolbar -- opposite polarity from the two gates above,
+// not an oversight: this app's mobile-first "no :hover-only UI, every target
+// >=44px" design is specifically a TOUCH affordance (see Claude.md), and
+// FloatingToolbar + SlashMenu already cover the core mouse/keyboard-centric
+// subset of its functionality on web/desktop (selection-driven Bold/Italic/
+// Code/Link, and inserting any block type via "/"). Keeping the bottom bar
+// mounted there too was redundant chrome in a mouse-driven window, not an
+// extra capability -- requested directly, with the real, accepted
+// consequence that Draw mode, Paging mode, table row/column/cell editing,
+// text color, strikethrough/underline, and selecting an image/video/
+// code-block to delete or edit it all have NO alternative path on web/
+// desktop today (none of FloatingToolbar/SlashMenu cover them). Revisit by
+// giving one of those its own web-available affordance if it turns out to
+// be needed there, rather than by bringing this whole bar back.
+const TOOLBAR_AVAILABLE = isTauriAndroid();
+
 // Above this, a single ProseMirror view holding the entire document starts
 // costing real keystroke latency (every node gets its own DOM element kept
 // in sync on every edit -- see milkdown-chunk-editor's README, which cites
@@ -274,6 +290,22 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     setCodeEditRequest(null);
   }
 
+  // The single entry point BOTH the single-instance path's own
+  // buildMilkdownEditor call below AND VirtualizedEditorBody (one call per
+  // mounted chunk, see chunkMount.ts) hand every code block's new, always-
+  // visible "Edit" button (codeBlockEditButton.ts) to -- the exact same
+  // Mermaid-vs-everything-else branch Toolbar.tsx's own (now-removed)
+  // code_block "Edit" button used to make inline. Extracted here rather
+  // than left duplicated in two places, since both paths need the
+  // identical decision.
+  function handleEditCodeBlockRequest(request: CodeBlockEditRequest) {
+    if (request.language.toLowerCase() === "mermaid") {
+      setMermaidEditRequest({ initialSource: request.initialSource, replace: request.replace });
+    } else {
+      setCodeEditRequest(request);
+    }
+  }
+
   // Single-document path: one Milkdown instance for the whole document.
   // Skipped entirely in virtualized mode -- VirtualizedEditorBody mounts its
   // own per-chunk instances instead and reports the focused one below.
@@ -292,6 +324,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       },
       onSelectionUpdated: () => bumpTick((n) => n + 1),
       onTransaction: (tr) => transactionHandlerRef.current?.(tr),
+      onEditCodeBlock: handleEditCodeBlockRequest,
     });
 
     void milkdownEditor.create().then(() => {
@@ -368,6 +401,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
               setAnyChunkMounted(true);
               chunkReadyHandlerRef.current?.(chunkId, chunkEditor);
             }}
+            onEditCodeBlock={handleEditCodeBlockRequest}
           />
         ) : (
           <div
@@ -417,27 +451,29 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
         <SlashMenu editor={editor} commands={commands} onOpenMermaidEditor={setMermaidEditRequest} onOpenCodeEditor={setCodeEditRequest} />
       )}
       {mode === "text" && editor && commands && FLOATING_TOOLBAR_AVAILABLE && <FloatingToolbar editor={editor} commands={commands} />}
-      <Toolbar
-        editor={editor}
-        commands={commands}
-        onModeChange={setMode}
-        penStyle={penStyle}
-        onPenStyleChange={setPenStyle}
-        onClearDrawing={() => drawClearHandlerRef.current?.()}
-        anchorMode={anchorMode}
-        onAnchorModeChange={setAnchorMode}
-        pagingMode={pagingMode}
-        onPagingModeChange={setPagingMode}
-        onOpenMermaidEditor={setMermaidEditRequest}
-        onOpenCodeEditor={setCodeEditRequest}
-        // Single-instance: its own brief startup window (editor still
-        // null). Virtualized: the analogous window before any chunk has
-        // mounted yet (see anyChunkMounted's own doc comment) -- not a
-        // permanent gate either way; drawing works normally on virtualized
-        // documents once at least one chunk is live, same as it always has.
-        drawDisabled={isVirtualized ? !anyChunkMounted : !editor}
-        searchOpen={searchOpen}
-      />
+      {TOOLBAR_AVAILABLE && (
+        <Toolbar
+          editor={editor}
+          commands={commands}
+          onModeChange={setMode}
+          penStyle={penStyle}
+          onPenStyleChange={setPenStyle}
+          onClearDrawing={() => drawClearHandlerRef.current?.()}
+          anchorMode={anchorMode}
+          onAnchorModeChange={setAnchorMode}
+          pagingMode={pagingMode}
+          onPagingModeChange={setPagingMode}
+          onOpenMermaidEditor={setMermaidEditRequest}
+          onOpenCodeEditor={setCodeEditRequest}
+          // Single-instance: its own brief startup window (editor still
+          // null). Virtualized: the analogous window before any chunk has
+          // mounted yet (see anyChunkMounted's own doc comment) -- not a
+          // permanent gate either way; drawing works normally on virtualized
+          // documents once at least one chunk is live, same as it always has.
+          drawDisabled={isVirtualized ? !anyChunkMounted : !editor}
+          searchOpen={searchOpen}
+        />
+      )}
       {mermaidEditRequest && (
         <MermaidEditorModal
           initialSource={mermaidEditRequest.initialSource}

@@ -1,8 +1,31 @@
 import { NodeSelection, Plugin } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 
 const LONG_PRESS_MS = 500;
 const MOVE_TOLERANCE_PX = 10;
+
+// `posAtDOM(domNode, 0)` resolves to a position somewhere INSIDE the code
+// block's own content (its depth may vary slightly depending on exactly
+// which child was pressed), so this walks back UP looking for the nearest
+// `code_block` ancestor and returns `$pos.before(d)` -- the position
+// NodeSelection.create expects (pointing AT the node itself, not inside
+// it). Module-scope (not a closure inside this file's own plugin below) so
+// codeBlockEditButton.ts's own inline "Edit" button can resolve a code
+// block's position/node the exact same way, without dispatching a
+// NodeSelection at all -- both need this identical DOM-to-position walk.
+export function resolveCodeBlockPos(view: EditorView, domNode: HTMLElement): number | null {
+  try {
+    const pos = view.posAtDOM(domNode, 0);
+    const $pos = view.state.doc.resolve(pos);
+    for (let d = $pos.depth; d >= 0; d--) {
+      if ($pos.node(d).type.name === "code_block") return $pos.before(d);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // Touch has no secondary-click/context-menu/hover affordance, and
 // @milkdown/components' code-block NodeView's own `stopEvent()` returns
@@ -42,25 +65,6 @@ export function createCodeBlockLongPressPlugin() {
             }
           }
 
-          // `posAtDOM(domNode, 0)` resolves to a position somewhere INSIDE
-          // the code block's own content (its depth may vary slightly
-          // depending on exactly which child was pressed), so this walks
-          // back UP looking for the nearest `code_block` ancestor and
-          // returns `$pos.before(d)` -- the position NodeSelection.create
-          // expects (pointing AT the node itself, not inside it).
-          function resolveCodeBlockPos(domNode: HTMLElement): number | null {
-            try {
-              const pos = editorView.posAtDOM(domNode, 0);
-              const $pos = editorView.state.doc.resolve(pos);
-              for (let d = $pos.depth; d >= 0; d--) {
-                if ($pos.node(d).type.name === "code_block") return $pos.before(d);
-              }
-              return null;
-            } catch {
-              return null;
-            }
-          }
-
           function onPointerDown(event: PointerEvent) {
             if (!editorView.editable) return;
             const target = event.target;
@@ -86,7 +90,7 @@ export function createCodeBlockLongPressPlugin() {
             clearTimer();
             timer = setTimeout(() => {
               timer = null;
-              const pos = resolveCodeBlockPos(codeBlockEl);
+              const pos = resolveCodeBlockPos(editorView, codeBlockEl);
               if (pos === null) return;
               const tr = editorView.state.tr.setSelection(NodeSelection.create(editorView.state.doc, pos));
               editorView.dispatch(tr);

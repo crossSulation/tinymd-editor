@@ -752,32 +752,13 @@ export function Toolbar({
               👁
             </button>
           )}
-          {/* Every code_block is read-only inline now (CodeMirrorView.editable.of(false), createMilkdownEditor.ts) -- "Edit" is the
-              only way to change its content, for ANY language, not just Mermaid. Routes to MermaidEditorModal.tsx specifically for a
-              Mermaid-language block (its own diagram-type/direction/theme controls don't apply to anything else) and
-              CodeBlockEditorModal.tsx for everything else (plain code in any language, and LaTeX). */}
-          {selectedMediaType === schema.nodes.code_block &&
-            (() => {
-              const language = typeof mediaSelection!.node.attrs.language === "string" ? mediaSelection!.node.attrs.language : "";
-              const replace = { pos: mediaSelection!.from, nodeSize: mediaSelection!.node.nodeSize };
-              const initialSource = mediaSelection!.node.textContent;
-              return (
-                <button
-                  type="button"
-                  className="toolbar-button"
-                  title="Edit"
-                  aria-label="Edit"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    language.toLowerCase() === "mermaid"
-                      ? onOpenMermaidEditor({ initialSource, replace })
-                      : onOpenCodeEditor({ language, initialSource, replace })
-                  }
-                >
-                  ✎
-                </button>
-              );
-            })()}
+          {/* No "Edit" button here anymore for a selected code_block -- every
+              code block now has its own always-visible, every-platform
+              inline "Edit" button (codeBlockEditButton.ts, injected directly
+              into its own chrome) that needs no NodeSelection/long-press at
+              all to reach. Delete still goes through long-press + this
+              contextual row, unchanged -- only the "open the editor" half
+              moved. */}
           <button
             type="button"
             className="toolbar-button"

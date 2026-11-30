@@ -37,6 +37,11 @@
 .floating-toolbar-button {
   min-width: 32px;
   min-height: 32px;
+  /* Table commands (requested directly, once Toolbar.tsx's own "Table"
+     group stopped being reachable on web/desktop at all) use short text
+     labels wide enough that `min-width` alone isn't enough padding to
+     avoid them touching the button's own edges. */
+  padding: 0 4px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -53,4 +58,22 @@
 .floating-toolbar-button[data-active="true"] {
   background: #eaf1fe;
   color: #1d4ed8;
+}
+
+.floating-toolbar-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Separates the mark buttons (Bold/Italic/...) from the table-command
+   group, and the table-command group's own row/column/cell sub-groups --
+   same visual convention as toolbar.css's own .toolbar-sep, sized for this
+   toolbar's more compact button height instead. */
+.floating-toolbar-sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  align-self: center;
+  margin: 0 2px;
+  background: #d5d9df;
 }

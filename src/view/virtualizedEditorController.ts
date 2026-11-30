@@ -3,6 +3,7 @@ import type { Editor as MilkdownEditor } from "@milkdown/kit/core";
 import type { Transaction } from "@milkdown/kit/prose/state";
 import { mountEditorChunk, type MountedEditorChunk } from "./chunkMount";
 import type { EditorCommands } from "./commands";
+import type { CodeBlockEditRequest } from "./codeBlockEdit";
 
 export interface ActiveChunkEditor {
   editor: MilkdownEditor;
@@ -49,6 +50,8 @@ export interface VirtualizedEditorControllerOptions {
    * for whichever chunk this instance now represents.
    */
   onChunkReady?: (chunkId: string, editor: MilkdownEditor) => void;
+  /** Forwarded straight into mountEditorChunk's same-named option for every chunk this controller mounts -- see createMilkdownEditor.ts's own doc comment. */
+  onEditCodeBlock?: (request: CodeBlockEditRequest) => void;
 }
 
 // Orchestration ported from milkdown-chunk-editor's own ChunkedEditor class
@@ -90,12 +93,14 @@ export class VirtualizedEditorController {
   private readonly onPageChange?: (pageIndex: number, totalPages: number) => void;
   private readonly onChunkTransaction?: (chunkId: string, tr: Transaction) => void;
   private readonly onChunkReady?: (chunkId: string, editor: MilkdownEditor) => void;
+  private readonly onEditCodeBlock?: (request: CodeBlockEditRequest) => void;
 
   constructor(opts: VirtualizedEditorControllerOptions) {
     this.scroller = opts.scroller;
     this.placeholder = opts.placeholder;
     this.onChunkTransaction = opts.onChunkTransaction;
     this.onChunkReady = opts.onChunkReady;
+    this.onEditCodeBlock = opts.onEditCodeBlock;
     this.overscan = opts.overscan ?? 1;
     this.onChange = opts.onChange;
     this.onActiveChange = opts.onActiveChange;
@@ -333,6 +338,7 @@ export class VirtualizedEditorController {
         cache: this.cache,
         onTransaction: this.onChunkTransaction,
         onChunkReady: this.onChunkReady,
+        onEditCodeBlock: this.onEditCodeBlock,
       });
 
       // The user may have scrolled away during the await -- reclaim this
