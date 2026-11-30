@@ -187,6 +187,26 @@
   cursor: not-allowed;
 }
 
+/* Import (TODO.md item 4) is the one real, enabled action sharing this
+   class with the still-cosmetic/disabled Templates/Trash rows above --
+   needs its own cursor/press-feedback, not the `not-allowed` default every
+   other use of this class was built around. */
+.sidebar-nav-item:not(:disabled) {
+  cursor: pointer;
+}
+
+.sidebar-nav-item:not(:disabled):active {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+/* The real file input stays invisible -- Import's own visible button
+   (`.sidebar-nav-item` above) just proxies a click to it, the standard way
+   to present a styled trigger for an `<input type="file">`, which can't be
+   restyled directly. */
+.sidebar-file-input {
+  display: none;
+}
+
 .sidebar-new-page {
   flex: none;
   margin-top: 6px;

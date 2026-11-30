@@ -4,7 +4,7 @@ import { Sidebar } from "./Sidebar";
 import { NewDocumentModal, type NewDocumentFields } from "./NewDocumentModal";
 import { createDoc, deleteDoc, listDocs, loadDoc, saveDoc } from "../control";
 import type { DocSummary } from "../control";
-import { touch } from "../model";
+import { splitMarkdownIntoBlocks, touch } from "../model";
 import "./app-shell.css";
 
 // The persistent-sidebar shell (UX_PLAN.md Phase 10): replaces the old
@@ -28,6 +28,12 @@ export function AppShell() {
   // null means "creating a top-level document" -- distinct from the modal
   // being closed (showCreateModal tracks that separately).
   const [createParentId, setCreateParentId] = useState<string | null>(null);
+  // TODO.md item 4 -- set only when the create-modal was opened via
+  // Sidebar.tsx's Import flow (an already-read file's own title + markdown
+  // content), null for a normal "New page" (blank) creation. Reuses the
+  // SAME modal/creation path either way -- the only difference is which
+  // blocks handleCreate seeds the new doc with below.
+  const [importDraft, setImportDraft] = useState<{ title: string; markdown: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +90,25 @@ export function AppShell() {
     setShowCreateModal(true);
   }
 
+  // TODO.md item 4 -- Sidebar.tsx already read the picked file's text by
+  // the time this fires; this just opens the SAME create-modal "New page"
+  // already uses, pre-filled with the file's own name (stripped of its
+  // extension) as a starting title the user can still edit/confirm like
+  // any other new document, same as author/tags. Always top-level
+  // (`createParentId: null`), matching "New page"'s own global scope rather
+  // than any per-node "add child" context -- there's no tree node to
+  // import "under" the way adding a child page has one.
+  function handleImportRequest(title: string, markdown: string) {
+    setImportDraft({ title, markdown });
+    setCreateParentId(null);
+    setShowCreateModal(true);
+  }
+
+  function closeCreateModal() {
+    setShowCreateModal(false);
+    setImportDraft(null);
+  }
+
   async function handleCreate(fields: NewDocumentFields) {
     const docId = await createDoc(createParentId);
     // createDoc() only sets up a blank row; load it back so we keep its real
@@ -92,10 +117,12 @@ export function AppShell() {
     const doc = await loadDoc(docId);
     if (doc) {
       const meta = touch({ ...doc.meta, title: fields.title, author: fields.author, tags: fields.tags });
-      await saveDoc(docId, meta, []);
+      const blocks = importDraft ? splitMarkdownIntoBlocks(importDraft.markdown) : [];
+      await saveDoc(docId, meta, blocks);
     }
     setDocs(await listDocs());
     setShowCreateModal(false);
+    setImportDraft(null);
     openDoc(docId);
   }
 
@@ -131,6 +158,7 @@ export function AppShell() {
         onNewPage={() => openCreateModal(null)}
         onAddChild={(parentId) => openCreateModal(parentId)}
         onDelete={(docId, title) => void handleDelete(docId, title)}
+        onImport={handleImportRequest}
       />
 
       <div className="app-shell-main">
@@ -153,7 +181,11 @@ export function AppShell() {
       </div>
 
       {showCreateModal && (
-        <NewDocumentModal onCreate={(fields) => void handleCreate(fields)} onCancel={() => setShowCreateModal(false)} />
+        <NewDocumentModal
+          onCreate={(fields) => void handleCreate(fields)}
+          onCancel={closeCreateModal}
+          initialTitle={importDraft?.title}
+        />
       )}
     </div>
   );

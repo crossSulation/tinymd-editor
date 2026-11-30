@@ -31,6 +31,7 @@ import { calloutNodeSchema, calloutRemark } from "./callout";
 import { toggleListNodeSchema, toggleListNodeView, toggleSummaryNodeSchema, toggleBodyNodeSchema, toggleListRemark } from "./toggleList";
 import { searchPlugin } from "./searchPlugin";
 import { imagePastePlugin } from "./imagePaste";
+import { inlineMathNodeSchema, inlineMathNodeView, inlineMathRemark } from "./inlineMath";
 
 export interface BuildMilkdownEditorOptions {
   mount: HTMLElement;
@@ -168,6 +169,21 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
     .use(listener)
     .use(history)
     .use(clipboard)
+    // Registered BEFORE `cursor` deliberately, not just alphabetically --
+    // see imagePastePlugin's own doc comment for why: `@milkdown/kit/plugin/cursor`
+    // (prosemirror-dropcursor under the hood) ships its OWN `handleDrop`,
+    // which `view.someProp("handleDrop", ...)` checks in PLUGIN-ARRAY order,
+    // stopping at the first one that returns truthy -- confirmed directly
+    // (not assumed) that its own handler finds a valid drop target for ANY
+    // drop with a resolvable position regardless of what's actually being
+    // dropped, calls `preventDefault()`, and returns `true` unconditionally,
+    // silently swallowing an image-file drop (inserting the near-empty
+    // text/html-derived slice its own fallback logic produces) before
+    // `imagePastePlugin`'s own handleDrop -- registered later in this file
+    // before this fix -- ever got a chance to run at all. `handlePaste` has
+    // no such conflict (`cursor`'s own plugin implements no handlePaste),
+    // so paste ordering is unaffected either way.
+    .use(imagePastePlugin)
     .use(cursor)
     .use(codeBlockComponent)
     // Real, tap-to-toggle checkboxes for GFM task-list items (TODO.md item
@@ -212,10 +228,12 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
     .use(toggleSummaryNodeSchema)
     .use(toggleBodyNodeSchema)
     .use(toggleListRemark)
+    .use(inlineMathNodeSchema)
+    .use(inlineMathNodeView)
+    .use(inlineMathRemark)
     .use(createPlaceholderPlugin(placeholder))
     .use(createClickPastEndPlugin())
     .use(createCodeBlockLongPressPlugin())
     .use(createTableCosmeticsPlugin())
-    .use(searchPlugin)
-    .use(imagePastePlugin);
+    .use(searchPlugin);
 }

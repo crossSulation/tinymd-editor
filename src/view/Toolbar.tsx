@@ -509,6 +509,10 @@ export function Toolbar({
             { label: "{ }", title: "Code block", command: insertCode, isActive: (s) => isNodeActive(s, schema.nodes.code_block!) },
             { label: "◇", title: "Mermaid diagram", command: insertMermaid },
             { label: "∑", title: "LaTeX block", command: insertLatex },
+            // TODO.md item 6 -- inline math, a tap-to-prompt insert (same
+            // window.prompt precedent as Media row's Video/Audio below),
+            // distinct from the block-level "LaTeX block" item above it.
+            { label: "√x", title: "Inline math", command: commands.insertInlineMath },
             { label: "Wrap", title: "Wrap long lines in code blocks", command: toggleCodeWrap, isActive: () => codeWrapEnabled },
           ],
         },

@@ -82,6 +82,13 @@ const ITEMS: SlashItem[] = [
   // never actually called, just present to satisfy SlashItem's shape.
   { id: "code", label: "Code block", keywords: "code block", hint: "```", icon: "m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14", group: "Rich blocks", run: () => {} },
   { id: "latex", label: "LaTeX block", keywords: "latex math equation", hint: "$$", icon: "M18 5H6l6 7-6 7h12", group: "Rich blocks", run: () => {} },
+  // TODO.md item 6 -- inline math, distinct from "LaTeX block" above (a
+  // single `$...$` equation inline in a paragraph, not its own block). No
+  // design-canvas artboard shows this item (it wasn't one of the original
+  // 13 artboards), so the icon here is a plain hand-drawn radical/sqrt
+  // glyph, not reused from Insert.dc.html the way every other item's icon
+  // in this array is.
+  { id: "inline-math", label: "Inline math", keywords: "inline math equation latex formula", hint: "$…$", icon: "M3 13h3l3 7 4-16h8", group: "Rich blocks", run: (view, _e, commands) => commands.insertInlineMath(view.state, view.dispatch) },
   // Special-cased by id in runItem below (opens MermaidEditorModal.tsx
   // instead of inserting directly, UX_PLAN.md Phase 6) -- `run` here is
   // never actually called, just present to satisfy SlashItem's shape.

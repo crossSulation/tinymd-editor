@@ -10,13 +10,21 @@ export interface NewDocumentFields {
 export interface NewDocumentModalProps {
   onCreate: (fields: NewDocumentFields) => void;
   onCancel: () => void;
+  /**
+   * Pre-fills the title field -- used by Sidebar.tsx's Import flow (TODO.md
+   * item 4) so the user doesn't have to retype the imported file's own name,
+   * while still going through this exact same modal (and so still able to
+   * edit/confirm title/author/tags like any other new document) rather than
+   * a separate import-specific dialog.
+   */
+  initialTitle?: string;
 }
 
 // Title/author/tags are captured here, once, at creation time -- there is no
 // metadata-editing UI anywhere else in the app (see Claude.md's Persistence
 // section for why DocumentHeader was removed in favor of this).
-export function NewDocumentModal({ onCreate, onCancel }: NewDocumentModalProps) {
-  const [title, setTitle] = useState("");
+export function NewDocumentModal({ onCreate, onCancel, initialTitle = "" }: NewDocumentModalProps) {
+  const [title, setTitle] = useState(initialTitle);
   const [author, setAuthor] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { isTauriAndroid } from "../view/platform";
 import type { DocSummary } from "../control";
 import { exportDocumentAsMarkdown } from "./exportDocument";
@@ -23,6 +23,14 @@ export interface SidebarProps {
   onNewPage: () => void;
   onAddChild: (parentId: string) => void;
   onDelete: (docId: string, title: string) => void;
+  /**
+   * TODO.md item 4 -- a markdown file was picked and read; `title` is
+   * derived from its own filename (extension stripped), handed up so
+   * AppShell.tsx can open the existing NewDocumentModal pre-filled with it
+   * (same creation flow as "New page", just with real starting content
+   * instead of empty blocks) rather than a separate import-specific dialog.
+   */
+  onImport: (title: string, markdown: string) => void;
 }
 
 // Stroke-based icon set, lifted directly from the design canvas' own `.ic`
@@ -113,6 +121,19 @@ function IconExport() {
     <Icon small>
       <path d="M12 3v12" />
       <path d="m7 10 5 5 5-5" />
+      <path d="M5 21h14" />
+    </Icon>
+  );
+}
+
+// TODO.md item 4 -- Import's own glyph: IconExport's tray with the arrow
+// reversed (pointing INTO the tray, not out of it), same "not in the
+// design, matches its stroke style regardless" precedent as that icon.
+function IconImport() {
+  return (
+    <Icon>
+      <path d="M12 15V3" />
+      <path d="m7 8 5-5 5 5" />
       <path d="M5 21h14" />
     </Icon>
   );
@@ -232,8 +253,27 @@ export function Sidebar({
   onNewPage,
   onAddChild,
   onDelete,
+  onImport,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  // `file.text()` (the modern Blob/File async-read method) rather than the
+  // FileReader callback dance commands.ts's own insertImage needs -- that
+  // one specifically needs `readAsDataURL` (binary-to-base64), not
+  // available via `.text()`; plain text has no such requirement, so the
+  // simpler Promise-based API is enough here.
+  async function handleImportFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    // Reset NOW, not after the (async) read below -- lets picking the SAME
+    // file again later still fire a change event, since a file input only
+    // fires `change` when its value actually differs from before.
+    event.target.value = "";
+    if (!file) return;
+    const markdown = await file.text();
+    const title = file.name.replace(/\.[^./]+$/, "");
+    onImport(title, markdown);
+  }
 
   const visibleDocs = docs && query.trim()
     ? docs.filter((doc) => (doc.meta.title || "Untitled").toLowerCase().includes(query.trim().toLowerCase()))
@@ -293,6 +333,27 @@ export function Sidebar({
           <button type="button" className="sidebar-nav-item" disabled>
             <IconTrash />
             Trash
+          </button>
+          {/* TODO.md item 4 -- unlike Export (gated to web/Tauri-desktop,
+              see exportAvailable above), reading a user-picked file via a
+              plain `<input type="file">` has none of that platform-specific
+              write/download limitation -- it's basic File-API reading, not
+              a blob-download or a native file-system write, so this is
+              available on every platform including Android. The input
+              itself stays hidden; the visible button only ever proxies a
+              click to it (the standard "style a file input" technique,
+              since a real `<input type="file">` can't be restyled
+              directly). */}
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".md,.markdown,text/markdown,text/plain"
+            className="sidebar-file-input"
+            onChange={(event) => void handleImportFileChange(event)}
+          />
+          <button type="button" className="sidebar-nav-item" onClick={() => importInputRef.current?.click()}>
+            <IconImport />
+            Import
           </button>
           <button type="button" className="sidebar-new-page" onClick={onNewPage}>
             <IconPlus />

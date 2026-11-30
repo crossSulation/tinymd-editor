@@ -318,3 +318,17 @@
 .editor-mount .toggle-body > *:last-child {
   margin-bottom: 0;
 }
+
+/* Inline math (inlineMath.ts) -- KaTeX-rendered, tap-to-edit via
+   window.prompt (MathInlineNodeView's own click handler). :active, not
+   :hover, for the same touch-first reason as everywhere else in this app. */
+.editor-mount .math-inline {
+  display: inline-block;
+  cursor: pointer;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.editor-mount .math-inline:active {
+  background: rgba(0, 0, 0, 0.08);
+}

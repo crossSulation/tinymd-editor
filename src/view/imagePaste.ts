@@ -52,6 +52,27 @@ function findImageFile(data: DataTransfer | null): File | null {
   return null;
 }
 
+// **A real, confirmed plugin-ordering conflict was found and fixed while
+// verifying `handleDrop` specifically (`handlePaste` never had this
+// problem)**: `view.someProp("handleDrop", ...)` calls EVERY registered
+// plugin's own `handleDrop` prop in plugin-ARRAY order (the same order
+// `.use()` calls assemble them in, confirmed directly, not assumed) and
+// stops at the FIRST one that returns truthy -- `@milkdown/kit/plugin/cursor`
+// (prosemirror-dropcursor under the hood, already `.use()`'d by this app)
+// ships its OWN `handleDrop`, which finds a valid drop target for ANY drop
+// with a resolvable position regardless of what's actually being dropped,
+// unconditionally calls `preventDefault()`, inserts whatever (possibly
+// empty) slice its own fallback text/html-based parsing produced, and
+// returns `true` -- silently swallowing an image-file drop (which has no
+// text/html content at all) before this plugin's own `handleDrop` ever got
+// a chance to run, with ZERO console/exception trace to show for it
+// (confirmed directly via instrumentation: `defaultPrevented` was already
+// `true` and no image ever appeared, yet this file's own handler never
+// logged anything at all). Fixed in `createMilkdownEditor.ts` by moving
+// `.use(imagePastePlugin)` to run BEFORE `.use(cursor)` -- now THIS
+// plugin's handleDrop is checked first, and returning `true` for an actual
+// image file stops `cursor`'s own handler from ever running, while a
+// non-image drop still falls through to it exactly as before.
 export const imagePastePlugin = $prose(
   () =>
     new Plugin({

@@ -67,6 +67,7 @@ export interface EditorCommands extends TableCommands {
   insertImage: Command;
   insertVideo: Command;
   insertAudio: Command;
+  insertInlineMath: Command;
   toggleLink: Command;
   undo: Command;
   redo: Command;
@@ -215,6 +216,22 @@ export function createCommands(schema: Schema): EditorCommands {
   const insertVideo = insertEmbed("video", "Video URL");
   const insertAudio = insertEmbed("audio", "Audio URL");
 
+  // TODO.md item 6 -- inline math. Same window.prompt precedent as
+  // insertEmbed above: the LaTeX source is the only thing to collect, so no
+  // custom dialog UI is needed. See inlineMath.ts for the node schema +
+  // remark round-trip (markdown has no native `$...$` syntax at all, the
+  // same gap textColor.ts/underline.ts already solved for color/underline,
+  // just via an atom node instead of a mark since the content needs real
+  // KaTeX rendering, not styled text). An empty/whitespace-only prompt
+  // result inserts nothing, same as a cancelled/empty video-URL prompt.
+  const insertInlineMath: Command = (state, dispatch) => {
+    if (!dispatch) return true;
+    const value = window.prompt("LaTeX expression (e.g. x^2 + y^2 = z^2)");
+    if (!value || !value.trim()) return false;
+    dispatch(state.tr.replaceSelectionWith(schema.nodes.math_inline!.create({ value: value.trim() })).scrollIntoView());
+    return true;
+  };
+
   // Requires a text selection; prompts for a URL via the browser (no custom
   // dialog UI in P0). Toggling an existing link on the selection removes it.
   // With no `dispatch` (an applicability check) this must have no side
@@ -257,6 +274,7 @@ export function createCommands(schema: Schema): EditorCommands {
     insertImage,
     insertVideo,
     insertAudio,
+    insertInlineMath,
     toggleLink,
     undo,
     redo,
