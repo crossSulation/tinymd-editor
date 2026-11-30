@@ -534,6 +534,39 @@ export class VirtualizedEditorController {
     if (chunk) this.scrollToChunk(chunk.id, align);
   }
 
+  /**
+   * Marks whichever chunk represents `pageIndex` as "active" -- the exact
+   * same bookkeeping handleChunkFocus already does on a real focusin event
+   * (activeChunkId + onActiveChange), just triggered programmatically
+   * instead of by one. Added for SearchBar.tsx's own benefit (via
+   * Editor.tsx's openSearch): a real, confirmed bug, not theoretical --
+   * `editor`/`commands` on the virtualized path start out (and can stay)
+   * null until the user has actually clicked/typed into SOME chunk, since
+   * that's the only thing that ever calls handleChunkFocus otherwise. A
+   * user who opens a large document and immediately taps the header's
+   * Search button, without ever focusing any chunk first, hit exactly that
+   * window -- `searchOpen && editor && <SearchBar .../>` never rendered at
+   * all, since `editor` was still null, with no error or other feedback
+   * that search had silently failed to open. Returns false (a no-op) if
+   * that chunk isn't currently mounted -- same graceful-miss precedent
+   * getChunkEditor already has, callers decide what to do about it, this
+   * doesn't force-mount anything. Deliberately does NOT call `view.focus()`
+   * on the resolved chunk -- SearchBar.tsx's own design already avoids
+   * stealing DOM focus away from its own input (see that file's history),
+   * and focusing the main ProseMirror view here would bring up the
+   * on-screen keyboard right as Search opens, which is exactly what that
+   * design was built to avoid.
+   */
+  focusChunkForPage(pageIndex: number): boolean {
+    const clamped = Math.max(0, Math.min(pageIndex, this.store.chunks.length - 1));
+    const chunk = this.store.chunks[clamped];
+    if (!chunk) return false;
+    const inst = this.mounted.get(chunk.id);
+    if (!inst) return false;
+    this.handleChunkFocus(chunk.id, inst.editor, inst.commands);
+    return true;
+  }
+
   getTotalPages(): number {
     return this.store.chunks.length;
   }

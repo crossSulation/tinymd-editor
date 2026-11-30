@@ -139,7 +139,6 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const [codeEditRequest, setCodeEditRequest] = useState<CodeBlockEditRequest | null>(null);
   // TODO.md item 1 -- find/replace, opened via the imperative handle below.
   const [searchOpen, setSearchOpen] = useState(false);
-  useImperativeHandle(ref, () => ({ openSearch: () => setSearchOpen(true) }), []);
   const keyboardInset = useKeyboardInset();
   // The virtualized path's own analogue of "editor still null" below -- a
   // chunk needs to actually mount before DrawLayer can resolve/persist a
@@ -233,6 +232,39 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       // Best-effort -- the next real text edit in that chunk's own save will catch up anyway.
     }
   }
+
+  // Declared here (not alongside searchOpen's own useState above) since it
+  // needs virtualizedPage/virtualizedControllerRef, both declared later in
+  // this function than that state -- a TDZ violation to reference either
+  // one any earlier, since (unlike the deferred `openSearch` closure
+  // itself) the dependency array below reads their CURRENT values
+  // immediately, as plain arguments to this very call.
+  useImperativeHandle(
+    ref,
+    () => ({
+      openSearch: () => {
+        // Virtualized path only: `editor` can still be null here -- it's
+        // only ever set by a chunk actually receiving DOM focus (see
+        // virtualizedEditorController.ts's handleChunkFocus/onActiveChange),
+        // which never happens if the user opens a large document and taps
+        // Search without first clicking/typing into any chunk. Without
+        // this, `searchOpen && editor && <SearchBar .../>` below never
+        // renders at all -- confirmed directly as a real bug, not
+        // theoretical: Search silently did nothing in exactly that case.
+        // Resolves whichever chunk represents the page currently on screen
+        // (falling back to page 0 if `virtualizedPage` hasn't been
+        // reported yet) and marks it active the same way a real focus
+        // event would, without actually focusing it (see
+        // focusChunkForPage's own doc comment for why that distinction
+        // matters here).
+        if (isVirtualized && !editor) {
+          virtualizedControllerRef.current?.focusChunkForPage(virtualizedPage?.index ?? 0);
+        }
+        setSearchOpen(true);
+      },
+    }),
+    [isVirtualized, editor, virtualizedPage],
+  );
 
   // "Done" in MermaidEditorModal.tsx -- `editor` here is already whichever
   // instance is currently relevant (the single instance, or the
