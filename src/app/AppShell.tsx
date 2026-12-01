@@ -1,11 +1,25 @@
 import { useEffect, useState } from "react";
 import { EditorPage } from "./EditorPage";
 import { Sidebar } from "./Sidebar";
+import { TrashView } from "./TrashView";
 import { NewDocumentModal, type NewDocumentFields } from "./NewDocumentModal";
-import { createDoc, deleteDoc, listDocs, loadDoc, saveDoc } from "../control";
+import { createDoc, deleteDoc, listDocs, listTrash, loadDoc, permanentlyDeleteDoc, saveDoc } from "../control";
 import type { DocSummary } from "../control";
 import { splitMarkdownIntoBlocks, touch } from "../model";
 import "./app-shell.css";
+
+// Same stroke-icon style as EditorPage.tsx's/TrashView.tsx's own local
+// HamburgerIcon -- duplicated locally rather than shared, matching this
+// app's own established per-file icon precedent (see those files' own
+// comments). Needed here too now that the empty-state pane (below) gained
+// the same sidebar-toggle header every other main-pane view already has.
+function HamburgerIcon() {
+  return (
+    <svg className="header-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
 
 // The persistent-sidebar shell (UX_PLAN.md Phase 10): replaces the old
 // two-screen Home <-> Editor navigation with one layout where the page tree
@@ -17,6 +31,14 @@ export function AppShell() {
   const [docs, setDocs] = useState<DocSummary[] | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [didAutoSelect, setDidAutoSelect] = useState(false);
+  // UX_PLAN.md Phase 12 -- a sibling piece of state to selectedDocId, not a
+  // second routing concept: the main pane shows the Trash view instead of
+  // the editor/empty-state while this is true, same shape as that existing
+  // switch. `trashedDocs` starts null (not yet fetched) the same way `docs`
+  // does, loaded alongside it so opening Trash never shows a loading flash
+  // for data that was cheap to have ready already.
+  const [showTrash, setShowTrash] = useState(false);
+  const [trashedDocs, setTrashedDocs] = useState<DocSummary[] | null>(null);
   // Landscape-only (persistent sidebar collapsed to nothing) and
   // portrait-only (off-canvas drawer slid into view) -- independent flags,
   // each defaulting to the correct appearance for its own breakpoint; see
@@ -40,6 +62,9 @@ export function AppShell() {
     void listDocs().then((result) => {
       if (!cancelled) setDocs(result);
     });
+    void listTrash().then((result) => {
+      if (!cancelled) setTrashedDocs(result);
+    });
     return () => {
       cancelled = true;
     };
@@ -58,6 +83,14 @@ export function AppShell() {
 
   function openDoc(docId: string) {
     setSelectedDocId(docId);
+    setShowTrash(false);
+    setDrawerOpen(false);
+  }
+
+  // UX_PLAN.md Phase 12 -- same "close the drawer on navigate" courtesy
+  // openDoc already gives a tapped tree item in portrait.
+  function openTrash() {
+    setShowTrash(true);
     setDrawerOpen(false);
   }
 
@@ -126,15 +159,34 @@ export function AppShell() {
     openDoc(docId);
   }
 
+  // UX_PLAN.md Phase 12 -- a soft-delete now (deleteDoc's own underlying SQL
+  // changed from a DELETE to an UPDATE setting deleted_at, cascading to the
+  // whole subtree -- see sqlite.worker.ts/tauriDb.ts's own collectSubtreeIds),
+  // so the confirm wording changed to match: no longer a permanent-sounding
+  // warning, and sub-pages now move INTO Trash together rather than being
+  // re-parented to the top level. Re-fetching both lists rather than just
+  // filtering the id out locally keeps this correct with zero extra logic
+  // here for the cascade -- `listDocs()`/`listTrash()` already reflect
+  // whatever the backend actually did to the whole subtree.
   async function handleDelete(docId: string, title: string) {
-    if (!window.confirm(`Delete "${title || "Untitled"}"? This can't be undone. Any sub-pages move up to the top level.`)) return;
+    if (!window.confirm(`Move "${title || "Untitled"}" to Trash? Any sub-pages move with it.`)) return;
     await deleteDoc(docId);
-    // ON DELETE SET NULL re-parents any children to the top level rather
-    // than cascading -- re-fetch rather than just filtering the deleted id
-    // out locally, so those re-parented docs' own parentId is reflected
-    // correctly in the sidebar without a second, more complex local patch.
     setDocs(await listDocs());
+    setTrashedDocs(await listTrash());
     setSelectedDocId((current) => (current === docId ? null : current));
+  }
+
+  // UX_PLAN.md Phase 12 -- the one new permanent-removal action, reachable
+  // only from the Trash view (TrashView.tsx never renders an "Open"/"Restore"
+  // action at all, per that phase's own scope boundaries).
+  async function handlePermanentlyDelete(docId: string, title: string) {
+    if (!window.confirm(`Permanently delete "${title || "Untitled"}"? This can't be undone.`)) return;
+    await permanentlyDeleteDoc(docId);
+    setTrashedDocs(await listTrash());
+    // A permanently-deleted doc with still-trashed children un-parents them
+    // (docs.parent_id's own ON DELETE SET NULL) rather than deleting them
+    // too -- listDocs() itself is unaffected (they were already excluded,
+    // still trashed), so no re-fetch needed there.
   }
 
   // TODO.md item 2 -- EditorPage.tsx already persisted the rename itself
@@ -150,7 +202,11 @@ export function AppShell() {
     <div className="app-shell">
       <Sidebar
         docs={docs}
-        selectedDocId={selectedDocId}
+        // Not shown as "active" while Trash is the actual main-pane view --
+        // selectedDocId itself is left untouched (returning to it, e.g. via
+        // the browser-back-like feel of opening another doc, needs no extra
+        // bookkeeping), only what Sidebar.tsx highlights changes.
+        selectedDocId={showTrash ? null : selectedDocId}
         collapsed={collapsed}
         drawerOpen={drawerOpen}
         onDismiss={dismissSidebar}
@@ -158,11 +214,20 @@ export function AppShell() {
         onNewPage={() => openCreateModal(null)}
         onAddChild={(parentId) => openCreateModal(parentId)}
         onDelete={(docId, title) => void handleDelete(docId, title)}
+        onOpenTrash={openTrash}
+        trashActive={showTrash}
         onImport={handleImportRequest}
       />
 
       <div className="app-shell-main">
-        {selectedDocId ? (
+        {showTrash ? (
+          <TrashView
+            docs={trashedDocs}
+            onPermanentlyDelete={(docId, title) => void handlePermanentlyDelete(docId, title)}
+            onExpandSidebar={expandSidebar}
+            onOpenDrawer={openDrawer}
+          />
+        ) : selectedDocId ? (
           <EditorPage
             docId={selectedDocId}
             onOpenDoc={openDoc}
@@ -171,11 +236,25 @@ export function AppShell() {
             onRenamed={handleRenamed}
           />
         ) : (
-          <div className="app-shell-empty">
-            <p>{docs === null ? "Loading..." : "Select a page from the sidebar, or create a new one."}</p>
-            <button type="button" className="app-shell-empty-new" onClick={() => openCreateModal(null)}>
-              + New page
-            </button>
+          // Same sidebar-toggle header as EditorPage.tsx/TrashView.tsx --
+          // this pane needed it too (a real gap: with the persistent sidebar
+          // collapsed or its drawer closed, landing here with no doc
+          // selected left no way back to it at all).
+          <div className="app-editor">
+            <div className="editor-page-header">
+              <button type="button" className="sidebar-toggle sidebar-toggle-landscape" aria-label="Show page tree" onClick={expandSidebar}>
+                <HamburgerIcon />
+              </button>
+              <button type="button" className="sidebar-toggle sidebar-toggle-portrait" aria-label="Open page tree" onClick={openDrawer}>
+                <HamburgerIcon />
+              </button>
+            </div>
+            <div className="app-shell-empty">
+              <p>{docs === null ? "Loading..." : "Select a page from the sidebar, or create a new one."}</p>
+              <button type="button" className="app-shell-empty-new" onClick={() => openCreateModal(null)}>
+                + New page
+              </button>
+            </div>
           </div>
         )}
       </div>

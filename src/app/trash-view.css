@@ -1,0 +1,82 @@
+/* UX_PLAN.md Phase 12 -- the outer wrapper itself is EditorPage.tsx's own
+   `.app-editor`/`.editor-page-header` (reused directly, see TrashView.tsx's
+   own comment on why), so only the content BELOW that shared header needs
+   its own rules here. */
+.trash-view-title {
+  flex: 1 1 auto;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: #1c1f24;
+}
+
+/* `.app-editor` itself is `overflow: hidden` (EditorPage's own `<Editor>`
+   manages its own internal scroll instead) -- this is the piece that
+   actually scrolls here, same role as `.editor-surface` plays there. */
+.trash-view-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 1rem;
+}
+
+.trash-view-status {
+  color: #5b616b;
+}
+
+.trash-view-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trash-view-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 44px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+}
+
+.trash-view-item:hover {
+  background: rgba(27, 31, 36, 0.05);
+}
+
+.trash-view-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.trash-view-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #2e3238;
+}
+
+.trash-view-item-date {
+  font-size: 0.8rem;
+  color: #5b616b;
+}
+
+.trash-view-delete {
+  flex: none;
+  min-height: 44px;
+  padding: 0 0.9rem;
+  border: 1px solid rgba(194, 52, 30, 0.35);
+  border-radius: 8px;
+  background: #fff;
+  color: #c2341e;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.trash-view-delete:active {
+  background: rgba(194, 52, 30, 0.08);
+}

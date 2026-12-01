@@ -23,6 +23,10 @@ export interface SidebarProps {
   onNewPage: () => void;
   onAddChild: (parentId: string) => void;
   onDelete: (docId: string, title: string) => void;
+  /** UX_PLAN.md Phase 12 -- the "Trash" row is no longer cosmetic-only. */
+  onOpenTrash: () => void;
+  /** Highlights the Trash row the same way a selected doc's own row is, while the main pane is actually showing it. */
+  trashActive: boolean;
   /**
    * TODO.md item 4 -- a markdown file was picked and read; `title` is
    * derived from its own filename (extension stripped), handed up so
@@ -253,6 +257,8 @@ export function Sidebar({
   onNewPage,
   onAddChild,
   onDelete,
+  onOpenTrash,
+  trashActive,
   onImport,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
@@ -322,15 +328,24 @@ export function Sidebar({
         <div className="sidebar-spacer" />
 
         <div className="sidebar-footer">
-          {/* Cosmetic-only, per UX_PLAN.md Phase 10 -- no templates feature,
-              and critically no real soft-delete/undo behind "Trash": the
-              existing hard-delete-with-confirm above is unchanged. `disabled`
-              communicates that natively rather than silently no-op'ing. */}
+          {/* Cosmetic-only, per UX_PLAN.md Phase 10 -- no templates feature
+              exists; `disabled` communicates that natively rather than
+              silently no-op'ing. */}
           <button type="button" className="sidebar-nav-item" disabled>
             <IconTemplates />
             Templates
           </button>
-          <button type="button" className="sidebar-nav-item" disabled>
+          {/* UX_PLAN.md Phase 12 -- the one real feature behind Phase 10's
+              originally cosmetic-only nav row trio: deleting a document now
+              moves it to Trash (see onDelete's own confirm wording in
+              AppShell.tsx), and this is where it's found again to either
+              leave alone or permanently delete. */}
+          <button
+            type="button"
+            className="sidebar-nav-item"
+            data-active={trashActive || undefined}
+            onClick={onOpenTrash}
+          >
             <IconTrash />
             Trash
           </button>

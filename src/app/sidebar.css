@@ -187,16 +187,28 @@
   cursor: not-allowed;
 }
 
-/* Import (TODO.md item 4) is the one real, enabled action sharing this
-   class with the still-cosmetic/disabled Templates/Trash rows above --
-   needs its own cursor/press-feedback, not the `not-allowed` default every
-   other use of this class was built around. */
+/* Import (TODO.md item 4) and Trash (UX_PLAN.md Phase 12) are the real,
+   enabled actions sharing this class with the still-cosmetic/disabled
+   Templates row above -- need their own cursor/press-feedback, not the
+   `not-allowed` default every other use of this class was built around. */
 .sidebar-nav-item:not(:disabled) {
   cursor: pointer;
 }
 
 .sidebar-nav-item:not(:disabled):active {
   background: rgba(0, 0, 0, 0.06);
+}
+
+/* Same highlighted-row treatment as `.doc-list-item.active` -- the Trash
+   row while the main pane is actually showing its own view. */
+.sidebar-nav-item[data-active] {
+  background: #e7eefc;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.sidebar-nav-item[data-active] .ic {
+  color: #1d4ed8;
 }
 
 /* The real file input stays invisible -- Import's own visible button

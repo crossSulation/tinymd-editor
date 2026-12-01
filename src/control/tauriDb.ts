@@ -43,6 +43,15 @@ async function migrateParentIdColumn(db: Database): Promise<void> {
   }
 }
 
+// UX_PLAN.md Phase 12 -- see sqlite.worker.ts's own migrateDeletedAtColumn
+// for the full reasoning; mirrored here same as migrateParentIdColumn above.
+async function migrateDeletedAtColumn(db: Database): Promise<void> {
+  const cols = await db.select<{ name: string }[]>("PRAGMA table_info(docs);");
+  if (!cols.some((c) => c.name === "deleted_at")) {
+    await db.execute("ALTER TABLE docs ADD COLUMN deleted_at TEXT;");
+  }
+}
+
 let dbPromise: Promise<Database> | null = null;
 
 function openDb(): Promise<Database> {
@@ -58,7 +67,8 @@ function openDb(): Promise<Database> {
           custom_properties TEXT NOT NULL DEFAULT '[]',
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
-          parent_id TEXT REFERENCES docs(id) ON DELETE SET NULL
+          parent_id TEXT REFERENCES docs(id) ON DELETE SET NULL,
+          deleted_at TEXT
         );
       `);
       await db.execute(`
@@ -70,6 +80,7 @@ function openDb(): Promise<Database> {
         );
       `);
       await migrateParentIdColumn(db);
+      await migrateDeletedAtColumn(db);
       return db;
     });
   }
@@ -93,13 +104,34 @@ function rowToMeta(row: Record<string, unknown>): DocumentMeta {
   };
 }
 
+function rowToSummary(row: Record<string, unknown>): DocSummary {
+  return {
+    id: row.id as string,
+    meta: rowToMeta(row),
+    parentId: (row.parent_id as string | null) ?? null,
+    deletedAt: (row.deleted_at as string | null) ?? null,
+  };
+}
+
 export function listDocs(): Promise<DocSummary[]> {
   return enqueue(async () => {
     const db = await openDb();
     const rows = await db.select<Record<string, unknown>[]>(
-      "SELECT * FROM docs ORDER BY updated_at DESC;",
+      "SELECT * FROM docs WHERE deleted_at IS NULL ORDER BY updated_at DESC;",
     );
-    return rows.map((row) => ({ id: row.id as string, meta: rowToMeta(row), parentId: (row.parent_id as string | null) ?? null }));
+    return rows.map(rowToSummary);
+  });
+}
+
+// UX_PLAN.md Phase 12 -- see sqlite.worker.ts's own listTrash for the
+// identical reasoning; mirrored here same as every other query in this file.
+export function listTrash(): Promise<DocSummary[]> {
+  return enqueue(async () => {
+    const db = await openDb();
+    const rows = await db.select<Record<string, unknown>[]>(
+      "SELECT * FROM docs WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC;",
+    );
+    return rows.map(rowToSummary);
   });
 }
 
@@ -184,10 +216,48 @@ export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Pr
   });
 }
 
+// UX_PLAN.md Phase 12 -- see sqlite.worker.ts's own collectSubtreeIds for
+// the full reasoning (parent_id's ON DELETE SET NULL only fires on a real
+// DELETE, never on the UPDATE a soft-delete is, so trashing must cascade to
+// descendants itself or they'd surface as confusing root-level items in the
+// main tree). Mirrored here with $-placeholders/enqueue like every other
+// query in this file, not sqlite.worker.ts's synchronous db.exec shape.
+async function collectSubtreeIds(db: Database, rootId: string): Promise<string[]> {
+  const ids = [rootId];
+  let frontier = [rootId];
+  while (frontier.length > 0) {
+    const placeholders = frontier.map((_, i) => `$${i + 1}`).join(",");
+    const rows = await db.select<{ id: string }[]>(`SELECT id FROM docs WHERE parent_id IN (${placeholders});`, frontier);
+    frontier = rows.map((r) => r.id);
+    ids.push(...frontier);
+  }
+  return ids;
+}
+
+// Soft-delete, not a real DELETE -- see collectSubtreeIds' own comment for
+// why trashing cascades to the whole subtree. `Sidebar.tsx`/`AppShell.tsx`
+// still call this "delete" (same confirm-then-call shape as before); only
+// what it actually does underneath changed, from permanent removal to a
+// reversible one. See permanentlyDeleteDoc below for the real removal,
+// reachable only from the Trash view.
 export function deleteDoc(docId: string): Promise<void> {
   return enqueue(async () => {
     const db = await openDb();
-    // ON DELETE CASCADE (declared on blocks.doc_id) removes its blocks too.
+    const ids = await collectSubtreeIds(db, docId);
+    const now = new Date().toISOString();
+    const placeholders = ids.map((_, i) => `$${i + 2}`).join(",");
+    await db.execute(`UPDATE docs SET deleted_at = $1 WHERE id IN (${placeholders});`, [now, ...ids]);
+  });
+}
+
+// The ORIGINAL deleteDoc logic, unchanged -- ON DELETE CASCADE (declared on
+// blocks.doc_id) removes its blocks too, and ON DELETE SET NULL (declared on
+// docs.parent_id) correctly un-parents any STILL-trashed children (rather
+// than permanently removing them too), both already-existing FK actions
+// that fire correctly here since this is a real DELETE.
+export function permanentlyDeleteDoc(docId: string): Promise<void> {
+  return enqueue(async () => {
+    const db = await openDb();
     await db.execute("DELETE FROM docs WHERE id = $1;", [docId]);
   });
 }

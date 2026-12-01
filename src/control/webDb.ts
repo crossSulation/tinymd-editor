@@ -55,6 +55,10 @@ export function listDocs(): Promise<DocSummary[]> {
   return call({ type: "listDocs" });
 }
 
+export function listTrash(): Promise<DocSummary[]> {
+  return call({ type: "listTrash" });
+}
+
 export function createDoc(parentId: string | null): Promise<string> {
   return call({ type: "createDoc", parentId });
 }
@@ -69,4 +73,8 @@ export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Pr
 
 export function deleteDoc(docId: string): Promise<void> {
   return call({ type: "deleteDoc", docId });
+}
+
+export function permanentlyDeleteDoc(docId: string): Promise<void> {
+  return call({ type: "permanentlyDeleteDoc", docId });
 }
