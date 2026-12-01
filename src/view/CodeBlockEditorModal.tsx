@@ -32,6 +32,15 @@ function isLatex(language: string): boolean {
   return language.toLowerCase() === "latex";
 }
 
+// Same guard, same reason, as MermaidEditorModal.tsx's own
+// `IGNORE_TAPS_AFTER_MOUNT_MS` -- see that file's doc comment for the full
+// on-device-confirmed root cause (a delayed, separate `click` from the SAME
+// touch gesture that opened this modal via a code block's inline "Edit"
+// button, landing on whatever's now at that same screen position -- this
+// modal's own Close/Done buttons included, since they render at nearly the
+// same top-right coordinates).
+const IGNORE_TAPS_AFTER_MOUNT_MS = 400;
+
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 }
@@ -51,6 +60,7 @@ function escapeHtml(text: string): string {
 // first place -- just named after its first consumer).
 export function CodeBlockEditorModal({ language: initialLanguage, initialSource, onDone, onClose }: CodeBlockEditorModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mountedAtRef = useRef(Date.now());
   const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const greekDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const relationsDetailsRef = useRef<HTMLDetailsElement | null>(null);
@@ -65,6 +75,13 @@ export function CodeBlockEditorModal({ language: initialLanguage, initialSource,
   const latex = isLatex(language);
 
   const sortedLanguages = useMemo(() => [...languages].sort((a, b) => a.name.localeCompare(b.name)), []);
+
+  // See `IGNORE_TAPS_AFTER_MOUNT_MS`'s own doc comment above for why this
+  // guard exists at all.
+  function guardAgainstPhantomTap(action: () => void) {
+    if (Date.now() - mountedAtRef.current < IGNORE_TAPS_AFTER_MOUNT_MS) return;
+    action();
+  }
 
   async function loadLanguageExtension(name: string): Promise<LanguageSupport | null> {
     if (!name || isLatex(name)) return null;
@@ -118,7 +135,14 @@ export function CodeBlockEditorModal({ language: initialLanguage, initialSource,
       parent: containerRef.current,
     });
     cmViewRef.current = view;
-    view.focus();
+    // Deliberately NOT auto-focused here -- same root cause/fix as
+    // MermaidEditorModal.tsx's own mount effect (see its comment): focusing
+    // immediately on mount also raises the keyboard on the same tap that
+    // opened this modal (from the code block's "Edit" button), and the
+    // resulting keyboard-inset correction lagging behind on Android made
+    // the just-opened editor look broken until it caught up. The user's own
+    // tap into the source editor triggers the keyboard once the modal is
+    // already fully rendered instead.
     loadLanguageExtension(initialLanguage).then((ext) => {
       if (destroyed) return;
       view.dispatch({ effects: languageCompartment.reconfigure(ext ? [ext] : []) });
@@ -218,7 +242,12 @@ export function CodeBlockEditorModal({ language: initialLanguage, initialSource,
       style={{ "--mermaid-editor-keyboard-inset": `${keyboardInset}px` } as CSSProperties}
     >
       <header className="mermaid-editor-header">
-        <button type="button" className="mermaid-editor-icon-button" aria-label="Close editor" onClick={onClose}>
+        <button
+          type="button"
+          className="mermaid-editor-icon-button"
+          aria-label="Close editor"
+          onClick={() => guardAgainstPhantomTap(onClose)}
+        >
           ✕
         </button>
         <div className="mermaid-editor-title">
@@ -248,7 +277,7 @@ export function CodeBlockEditorModal({ language: initialLanguage, initialSource,
               </div>
             </details>
           )}
-          <button type="button" className="mermaid-editor-done" onClick={() => onDone(language, source)}>
+          <button type="button" className="mermaid-editor-done" onClick={() => guardAgainstPhantomTap(() => onDone(language, source))}>
             Done
           </button>
         </div>

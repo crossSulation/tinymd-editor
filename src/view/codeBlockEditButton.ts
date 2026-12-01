@@ -68,7 +68,47 @@ const BUTTON_ATTR = "data-code-block-edit-button";
 const pendingFrames = new WeakMap<EditorView, number>();
 
 function ensureButtons(view: EditorView, onEdit: (request: CodeBlockEditRequest) => void) {
-  function handleClick(event: MouseEvent) {
+  // Fires on `pointerdown`, NOT `click` -- a real, two-part on-device bug
+  // (adb, real Android hardware; a desktop CDP touch-event-dispatch test
+  // never reproduced any of it, confirming this is WebView-specific
+  // behavior, not a logic bug reachable from a desktop simulation):
+  //
+  // 1. A plain `click` listener here needed TWO taps -- the first did
+  //    nothing visible at all, the second opened the editor. Narrowed via
+  //    a working control already in this app: a GFM task-list checkbox
+  //    (`list-item-block`'s own `Icon`/`.label-wrapper`, confirmed directly
+  //    in its source) sits in the IDENTICAL kind of `contenteditable="false"`
+  //    island nested inside the ProseMirror root that this button does, yet
+  //    responds on a single tap -- and the one concrete difference is that
+  //    it's wired to `onPointerdown`, not `onClick`. Switching THIS button
+  //    to `pointerdown` made the FIRST tap actually invoke `onEdit` below,
+  //    confirmed via temporary logcat instrumentation: `handleClick` fired,
+  //    resolved the right node, and called `onEdit` -- every single time.
+  // 2. That alone wasn't sufficient, though -- with only step 1, the editor
+  //    modal would open and then IMMEDIATELY close/"Done" itself again on
+  //    the SAME tap (confirmed via logcat: `handleMermaidEditorDone` fired
+  //    ~70ms after `onEdit`, unprompted), which looked identical to "nothing
+  //    happened" and explains the original "needs two taps" description --
+  //    the keyboard reappearing afterward, from the modal's own close/done
+  //    handler refocusing the main view, was the only visible side effect.
+  //    Root cause: the browser still delivers a separate, delayed `click`
+  //    for the SAME physical touch sometime after `pointerdown` -- and the
+  //    modal's own header "Done"/"Close" controls happen to render at
+  //    nearly the exact screen coordinates this Edit button occupied (both
+  //    are "the top-right control of a full-width area"), so that trailing
+  //    click lands squarely on them once React's state update has already
+  //    swapped the modal in. Confirmed directly that calling
+  //    `event.preventDefault()` on THIS pointerdown does NOT suppress it --
+  //    the delayed click still fired regardless, meaning it isn't the
+  //    ordinary JS-visible touch-to-click compatibility sequence
+  //    `preventDefault()` is documented to suppress, but something lower-
+  //    level (plausibly native Android touch-gesture recognition, outside
+  //    Chromium's own pointer-event pipeline). Since it can't be prevented
+  //    from HERE, the actual fix lives on the RECEIVING end instead --
+  //    see `MermaidEditorModal.tsx`/`CodeBlockEditorModal.tsx`'s own
+  //    `IGNORE_TAPS_AFTER_MOUNT_MS` guard, which ignores a tap on their
+  //    Close/Done buttons within a short window after mount.
+  function handleClick(event: PointerEvent) {
     const button = event.currentTarget as HTMLElement;
     // Explicit, not relied on as an implicit side effect of the click itself
     // -- confirmed directly that this matters, not just extra safety:
@@ -104,14 +144,11 @@ function ensureButtons(view: EditorView, onEdit: (request: CodeBlockEditRequest)
       button.title = "Edit";
       button.setAttribute("aria-label", "Edit");
       button.textContent = "✎";
-      // No mousedown preventDefault() here, unlike every other toolbar-style
-      // button in this app -- there's nothing to protect against: this
-      // button isn't part of the main ProseMirror content a mousedown could
-      // otherwise steal focus away from, and handleClick's own explicit
-      // `button.focus()` call already makes the "mark this chunk active"
-      // step deterministic regardless of whatever the browser's own default
-      // mousedown behavior would or wouldn't have done.
-      button.addEventListener("click", handleClick);
+      // See `handleClick`'s own doc comment above for why this is bound to
+      // `pointerdown` (with `preventDefault()`) rather than `click` --
+      // confirmed fixed via a real on-device repro (adb, a real Android
+      // device), not CDP (which never reproduced the bug this fixes at all).
+      button.addEventListener("pointerdown", handleClick);
       group.appendChild(button);
       return;
     }

@@ -47,8 +47,30 @@ function escapeHtml(text: string): string {
 // replacing the code block in the real document -- this component only
 // ever deals in plain markdown-less Mermaid source text, no ProseMirror
 // position of its own.
+// How long after this modal mounts to ignore a tap on its own Close/Done
+// buttons -- a real, on-device-confirmed Android WebView bug, not a
+// defensive guess: the SAME physical touch that taps a code block's inline
+// "Edit" button (codeBlockEditButton.ts) to OPEN this modal also produces a
+// delayed, separate `click` a short time later (measured ~70ms on-device via
+// temporary logcat instrumentation) that lands on whatever is NOW at that
+// same screen position -- and this modal's own Close/Done buttons happen to
+// render at nearly the exact same top-right coordinates the triggering Edit
+// button occupied, since both are "the top-right control of a full-width
+// area." Confirmed directly that `event.preventDefault()` on the Edit
+// button's own `pointerdown` (the standard fix for a browser's compatibility
+// mouse-event sequence) does NOT suppress this -- the delayed click still
+// fired regardless, pointing to a native Android touch-gesture-recognition
+// path independent of Chromium's own JS-visible pointer-event pipeline, not
+// something preventable from the originating button's own handler at all.
+// Gating the RECEIVING buttons instead (ignore a tap within this window of
+// mount) is what actually stops it. 400ms is comfortably larger than the
+// measured ~70ms delay while still being imperceptible for a genuine,
+// deliberate quick tap to close/confirm.
+const IGNORE_TAPS_AFTER_MOUNT_MS = 400;
+
 export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEditorModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mountedAtRef = useRef(Date.now());
   const shapeDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const cmViewRef = useRef<CodeMirrorView | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -68,6 +90,13 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
   const currentTypeOption = DIAGRAM_TYPES.find((option) => option.id === diagramType) ?? null;
   const direction = detectDirection(source);
   const theme = detectTheme(source);
+
+  // See `IGNORE_TAPS_AFTER_MOUNT_MS`'s own doc comment above for why this
+  // guard exists at all.
+  function guardAgainstPhantomTap(action: () => void) {
+    if (Date.now() - mountedAtRef.current < IGNORE_TAPS_AFTER_MOUNT_MS) return;
+    action();
+  }
 
   function replaceSource(next: string) {
     const view = cmViewRef.current;
@@ -125,7 +154,21 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
       parent: containerRef.current,
     });
     cmViewRef.current = view;
-    view.focus();
+    // Deliberately NOT auto-focused here -- see the root-cause writeup in
+    // UX_PLAN.md's own entry for codeBlockEditButton.ts's "needs two taps"
+    // bug: focusing a real text input the INSTANT this modal mounts also
+    // triggers the on-screen keyboard on the very same tap that opened it
+    // (this modal is opened from a tap on the code block's "Edit" button),
+    // and on Android specifically, `useKeyboardInset`'s own native-bridge
+    // inset event (its own doc comment: the WebView's `visualViewport`
+    // "doesn't reliably report that inset either") lags behind the
+    // keyboard's own slide-up animation -- so this modal's first paint
+    // reserves zero space for a keyboard that's already physically
+    // covering part of it, making the just-opened editor look broken/
+    // unresponsive until that event finally arrives and corrects the
+    // layout. Letting the user tap into the source editor themselves (same
+    // as any other text field) triggers the keyboard at a moment when the
+    // modal is already fully, stably rendered -- no competing transition.
     return () => {
       view.destroy();
       cmViewRef.current = null;
@@ -201,7 +244,12 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
       style={{ "--mermaid-editor-keyboard-inset": `${keyboardInset}px` } as CSSProperties}
     >
       <header className="mermaid-editor-header">
-        <button type="button" className="mermaid-editor-icon-button" aria-label="Close editor" onClick={onClose}>
+        <button
+          type="button"
+          className="mermaid-editor-icon-button"
+          aria-label="Close editor"
+          onClick={() => guardAgainstPhantomTap(onClose)}
+        >
           ✕
         </button>
         <div className="mermaid-editor-title">
@@ -253,7 +301,7 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
               ))}
             </div>
           </details>
-          <button type="button" className="mermaid-editor-done" onClick={() => onDone(source)}>
+          <button type="button" className="mermaid-editor-done" onClick={() => guardAgainstPhantomTap(() => onDone(source))}>
             Done
           </button>
         </div>
