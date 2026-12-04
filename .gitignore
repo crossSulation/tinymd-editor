@@ -8,7 +8,10 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
+# Anchored to the repo root -- the Vite build output only, not
+# pen-engine/dist (its compiled WASM artifact IS committed, same precedent
+# as the vendored milkdown-chunk-editor tarball; see CLAUDE.md).
+/dist
 dist-ssr
 *.local
 

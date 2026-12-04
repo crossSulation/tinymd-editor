@@ -12,6 +12,7 @@ import { FloatingToolbar } from "./floatingToolbar";
 import { DrawLayer } from "./DrawLayer";
 import { PagingLayer } from "./PagingLayer";
 import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode } from "./drawTypes";
+import { penEngineReady } from "./freehandStroke";
 import { VirtualizedEditorBody } from "./VirtualizedEditorBody";
 import { VirtualizedEditorController } from "./virtualizedEditorController";
 import { useKeyboardInset } from "./useKeyboardInset";
@@ -153,6 +154,16 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   // individual chunk not being mounted gracefully once ink persistence
   // itself is live).
   const [anyChunkMounted, setAnyChunkMounted] = useState(false);
+  // A stroke drawn before pen-engine's WASM module finishes loading would
+  // have no engine to compute its outline against -- strokeOutlineToPath2D
+  // returns null until then (see freehandStroke.ts), which would silently
+  // make a real stroke invisible rather than just delaying it, the same
+  // class of gap anyChunkMounted/drawDisabled already exists to prevent for
+  // the virtualized/single-instance startup windows.
+  const [penEngineLoaded, setPenEngineLoaded] = useState(false);
+  useEffect(() => {
+    penEngineReady.then(() => setPenEngineLoaded(true));
+  }, []);
   // Reported up by VirtualizedEditorBody (via its own onPageChange prop) so
   // the page nav bar can be rendered HERE, outside `.editor-content` --
   // see VirtualizedEditorBody.tsx's own doc comment for why it used to
@@ -502,7 +513,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           // mounted yet (see anyChunkMounted's own doc comment) -- not a
           // permanent gate either way; drawing works normally on virtualized
           // documents once at least one chunk is live, same as it always has.
-          drawDisabled={isVirtualized ? !anyChunkMounted : !editor}
+          // Also gated on penEngineLoaded -- see that state's own doc comment.
+          drawDisabled={(isVirtualized ? !anyChunkMounted : !editor) || !penEngineLoaded}
           searchOpen={searchOpen}
         />
       )}

@@ -1,0 +1,14 @@
+{
+  "name": "pen-engine",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Portable C stroke-outline engine (perfect-freehand-equivalent geometry) compiled to WASM for tinymd-editor. See README.md.",
+  "type": "module",
+  "scripts": {
+    "build": "bash build.sh",
+    "test": "node test/parity_test.mjs"
+  },
+  "devDependencies": {
+    "perfect-freehand": "^1.2.3"
+  }
+}

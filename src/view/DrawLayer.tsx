@@ -11,7 +11,17 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { readInkData, writeInkData, INK_SYNC_META, type InkData, type InkStroke } from "./inkPersistence";
 import { CONTENT_REPLACE_META } from "./dirtyPlugin";
 import type { PenStyle, DrawAnchorMode } from "./drawTypes";
-import { strokeOutlineToPath2D, buildLivePreviewLine } from "./freehandStroke";
+import { createWebglStrokeRenderer, hexToRgb, type WebglStrokeRenderer } from "./webglStrokeRenderer";
+import {
+  strokeOutlineToPath2D,
+  computeStrokeOutline,
+  buildLivePreviewLine,
+  beginPenGesture,
+  shouldSamplePenGesture,
+  addPenGesturePoint,
+  getPenGestureLivePoints,
+  resetPenGesture,
+} from "./freehandStroke";
 
 export interface DrawLayerProps {
   /** Whether draw mode is active -- owned by Editor.tsx (the mode-switch control lives in Toolbar.tsx), not this component itself. */
@@ -193,17 +203,18 @@ interface Stroke {
 /** The one shared anchor resolved for a "pin"-mode gesture -- see `resolveRigidAnchor`. */
 type RigidAnchor = { kind: "pm-rigid"; pos: number } | { kind: "pm-chunk-rigid"; chunkId: string; pos: number };
 
-// Caps point collection during a gesture to roughly one sample per display
-// frame at 60fps -- touch/mouse input can fire `pointermove` well above
-// that rate (some digitizers/trackpads report at 90-240Hz), and both the
-// per-point capture cost (`pin` mode's own `coordsAtPos` lookup) and the
-// per-move redraw cost (`toCanvasPoints` resolving EVERY point of the
-// stroke so far, then perfect-freehand's own `getStroke` recomputing the
-// whole outline from scratch) scale with how many points the stroke has
-// accumulated -- sampling faster than the screen can even repaint adds CPU
-// work with no visible benefit, and makes that per-move cost grow needlessly
-// faster as a long stroke accumulates points it never needed to capture.
-const SAMPLE_INTERVAL_MS = 16;
+// The sample-rate throttle (one sample per display frame at ~60fps,
+// regardless of how fast the input device itself reports -- some
+// digitizers/trackpads fire `pointermove` at 90-240Hz) now lives in
+// pen-engine itself (`PEN_SAMPLE_INTERVAL_MS`, pen_engine.h) rather than as
+// a constant/timestamp-ref pair here -- see `shouldSamplePenGesture`'s own
+// doc comment (freehandStroke.ts) for why: the per-point capture cost
+// (`pin` mode's own `coordsAtPos` lookup, done by THIS file) and the
+// engine's own per-move outline/preview cost both scale with how many
+// points a stroke has accumulated, so this file no longer owns a point
+// buffer or a throttle timestamp for the live gesture at all -- it resolves
+// a raw event to a canvas-space point and hands everything else to the
+// engine.
 
 // A second finger joining this soon after the first touched down is
 // treated as "the user was still getting both fingers down for a
@@ -310,27 +321,21 @@ export function DrawLayer({
   // of it -- not as separately-composited regions the way stroking the
   // same self-overlapping path segment-by-segment would.
   const pointsRef = useRef<StrokePoint[]>([]);
-  // Canvas-space resolution of the CURRENT in-progress stroke's own points,
-  // index-aligned with (a subset of) `pointsRef.current` -- populated
-  // incrementally, one point per move, instead of re-resolving the WHOLE
-  // array through `resolveClientPoint`/`coordsAtPos` on every single move.
-  // The old `toCanvasPoints(pointsRef.current, ...)` call did exactly that:
-  // O(current stroke length) work on EVERY move, making a long stroke cost
-  // more to draw the longer it gets (confirmed as the dominant per-move
-  // cost, independent of GPU availability -- this is pure CPU-side
-  // position-resolution work). Safe to cache rather than re-resolve each
-  // point fresh every time: an already-resolved point's own anchor
-  // (`pos`/`dx`/`dy` or scroll-space coords) cannot change mid-gesture in
-  // this app's existing architecture -- DrawLayer is only active in Draw
-  // mode, which is mutually exclusive with the text focus a content edit
-  // or an on-screen-keyboard-driven resize would require, and a single-
-  // finger stroke's own `touch-action: none` already blocks the browser's
-  // native scroll gesture outright -- so `coordsAtPos` would deterministically
+  // The CURRENT in-progress stroke's own canvas-space point buffer now
+  // lives in pen-engine (see freehandStroke.ts's beginPenGesture/
+  // addPenGesturePoint/getPenGestureLivePoints/resetPenGesture) -- this
+  // file resolves each accepted point to canvas space (unavoidably
+  // JS/DOM-dependent, via `resolveClientPoint`/`coordsAtPos`) and hands it
+  // off, rather than also keeping its own parallel copy. Safe to let the
+  // engine own this: an already-resolved point's own anchor (`pos`/`dx`/
+  // `dy` or scroll-space coords) cannot change mid-gesture in this app's
+  // existing architecture -- DrawLayer is only active in Draw mode, which
+  // is mutually exclusive with the text focus a content edit or an
+  // on-screen-keyboard-driven resize would require, and a single-finger
+  // stroke's own `touch-action: none` already blocks the browser's native
+  // scroll gesture outright -- so `coordsAtPos` would deterministically
   // return the IDENTICAL result for the same already-captured point no
-  // matter how many times it's re-queried within one gesture. Reset to `[]`
-  // everywhere `pointsRef.current` itself is reset (handlePointerDown/
-  // stopDrawing/discardDrawing) so a new gesture starts with a clean cache.
-  const resolvedPointsRef = useRef<{ x: number; y: number; pressure?: number }[]>([]);
+  // matter how many times it's re-queried within one gesture.
   // The "baseline" layer: every COMPLETED stroke, pre-rendered, kept in
   // sync with strokesRef by redrawAll (see its own comment). An offscreen
   // canvas (never attached to the DOM) rather than the ImageData this used
@@ -346,6 +351,19 @@ export function DrawLayer({
   // own, so it would still have to call back into JS to touch this same
   // context, adding a boundary crossing without bypassing anything.)
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // The committed canvas's own FILL technique (as opposed to the blit
+  // above, which stays plain `drawImage` regardless): WebGL when
+  // available (measured 9x-20x+ faster than Canvas2D for the actual
+  // outline-fill operation specifically -- see webglStrokeRenderer.ts's
+  // own top comment), falling back to Canvas2D's `ctx.fill(Path2D)`
+  // otherwise. `null` means "not yet decided" (ensureCommittedRenderer
+  // below hasn't run yet); the committed canvas ends up WebGL- or
+  // 2D-backed for the rest of this component's lifetime UNLESS the WebGL
+  // context is later lost, in which case ensureCommittedRenderer replaces
+  // the canvas element entirely and falls back to 2D (a canvas's own
+  // context type, once established via getContext(), can never change on
+  // that same element).
+  const committedRendererRef = useRef<{ kind: "webgl"; renderer: WebglStrokeRenderer } | { kind: "2d" } | null>(null);
   // Mirrors `editor`/`getChunkEditor` so the scroll/resize effects' own
   // long-lived (`[]`-deps) closures always see the CURRENT value -- those
   // effects intentionally don't re-attach on every prop change. Without
@@ -371,19 +389,13 @@ export function DrawLayer({
   // all carry the identical `pos`, not just a coincidence of where the
   // pointer happened to move.
   const rigidAnchorRef = useRef<RigidAnchor | null>(null);
-  // The `timeStamp` (DOMHighResTimeStamp, same clock as `performance.now()`)
-  // of the last point actually captured during the current gesture -- see
-  // `SAMPLE_INTERVAL_MS`'s own comment. Reset on every `handlePointerDown`
-  // to that event's own timestamp, not left at whatever a PREVIOUS gesture
-  // last set it to -- otherwise a new stroke started very soon after the
-  // last one ended could have its own first pointermove incorrectly
-  // throttled against a stale timestamp from the unrelated earlier gesture.
-  const lastSampleTimeRef = useRef(0);
-  // Fixed at the CURRENT gesture's own `pointerdown` timestamp, unlike
-  // `lastSampleTimeRef` (which is overwritten by every later move, for
-  // throttling) -- lets `handleTouchMove` tell "a second finger joined
-  // almost immediately" from "this was already a real, ongoing
-  // single-finger stroke" (see `TWO_FINGER_GRACE_MS`'s own comment).
+  // Fixed at the CURRENT gesture's own `pointerdown` timestamp -- separate
+  // from pen-engine's own internal sample-rate-throttle origin (which is
+  // overwritten by every later accepted move; see beginPenGesture/
+  // shouldSamplePenGesture, freehandStroke.ts) -- lets `handleTouchMove`
+  // tell "a second finger joined almost immediately" from "this was
+  // already a real, ongoing single-finger stroke" (see
+  // `TWO_FINGER_GRACE_MS`'s own comment).
   const gestureStartTimeRef = useRef(0);
   // Real per-point pressure for the CURRENT gesture, index-aligned with
   // `pointsRef` -- only collected when that gesture's own `pointerdown`
@@ -661,10 +673,40 @@ export function DrawLayer({
   // Lazily created rather than up front: the resize effect below is what
   // actually sizes it (same dimensions/dpr-scale as the visible canvas,
   // kept in lockstep every time either resizes), so there's nothing useful
-  // to create before that effect's first run anyway.
-  function getCommittedCanvas(): HTMLCanvasElement {
-    if (!committedCanvasRef.current) committedCanvasRef.current = document.createElement("canvas");
-    return committedCanvasRef.current;
+  // to create before that effect's first run anyway. Also what recovers
+  // from a lost WebGL context: since a canvas element's own context type
+  // is fixed permanently on its first successful getContext() call, "fall
+  // back to 2D after WebGL is lost" means replacing the canvas element
+  // itself, not just the context -- callers must re-fetch the returned
+  // `canvas` each time rather than caching it (the resize effect below
+  // calls this fresh on every resize for exactly this reason).
+  function ensureCommittedRenderer(): { canvas: HTMLCanvasElement; kind: "webgl" | "2d" } {
+    const existing = committedRendererRef.current;
+    if (existing?.kind === "webgl" && !existing.renderer.isLost() && committedCanvasRef.current) {
+      return { canvas: committedCanvasRef.current, kind: "webgl" };
+    }
+    if (existing?.kind === "2d" && committedCanvasRef.current) {
+      return { canvas: committedCanvasRef.current, kind: "2d" };
+    }
+    if (existing?.kind === "webgl") existing.renderer.dispose();
+    const canvas = document.createElement("canvas");
+    // Carries over whatever size the previous committed canvas had (a
+    // context-loss recovery mid-session, not the first-ever call) so this
+    // doesn't momentarily render at 0x0 before the next resize event --
+    // the resize effect is still what keeps this authoritative going
+    // forward.
+    if (committedCanvasRef.current) {
+      canvas.width = committedCanvasRef.current.width;
+      canvas.height = committedCanvasRef.current.height;
+    }
+    committedCanvasRef.current = canvas;
+    const webgl = createWebglStrokeRenderer(canvas);
+    if (webgl) {
+      committedRendererRef.current = { kind: "webgl", renderer: webgl };
+      return { canvas, kind: "webgl" };
+    }
+    committedRendererRef.current = { kind: "2d" };
+    return { canvas, kind: "2d" };
   }
 
   // Copies the committed (all-completed-strokes) canvas onto the visible
@@ -701,26 +743,121 @@ export function DrawLayer({
   // first `blitCommittedToVisible` call would restore a baseline missing
   // the previous one, visibly erasing it the instant a new stroke starts.
   //
-  // Each stroke is filled as a perfect-freehand variable-width outline
-  // (strokeOutlineToPath2D), not stroked as a uniform-width polyline --
-  // `last: true` here since every stroke reaching this function is already
-  // complete (see handlePointerMove for the in-progress case).
+  // Each stroke is filled as a variable-width outline polygon (pen-engine's
+  // own output), not stroked as a uniform-width polyline -- `last: true`
+  // here since every stroke reaching this function is already complete
+  // (see handlePointerMove for the in-progress case). Filled via WebGL
+  // when available (measured 9x-20x+ faster than Canvas2D for this exact
+  // operation -- see webglStrokeRenderer.ts's own top comment), falling
+  // back to the original Canvas2D `ctx.fill(Path2D)` path otherwise; both
+  // branches compute the IDENTICAL outline polygon via the same
+  // computeStrokeOutline/pen-engine call, so only the fill technique
+  // differs, not the geometry.
   function redrawAll(scrollTop: number) {
     const canvas = canvasRef.current;
-    const committed = getCommittedCanvas();
-    const committedCtx = committed.getContext("2d");
-    if (!canvas || !committedCtx) return;
+    if (!canvas) return;
+    const { canvas: committed, kind } = ensureCommittedRenderer();
     const canvasRect = canvas.getBoundingClientRect();
-    committedCtx.clearRect(0, 0, committed.width, committed.height);
-    for (const stroke of strokesRef.current) {
-      const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
-      const path = strokeOutlineToPath2D(points, stroke.penStyle, true);
-      if (!path) continue;
-      committedCtx.fillStyle = stroke.penStyle.color;
-      committedCtx.globalAlpha = stroke.penStyle.opacity ?? 1;
-      committedCtx.fill(path);
+
+    if (kind === "webgl") {
+      const renderer = (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer;
+      const glStrokes: { outline: number[][]; colorRgb: [number, number, number]; alpha: number }[] = [];
+      for (const stroke of strokesRef.current) {
+        const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
+        const outline = computeStrokeOutline(points, stroke.penStyle, true);
+        if (!outline) continue;
+        glStrokes.push({ outline, colorRgb: hexToRgb(stroke.penStyle.color), alpha: stroke.penStyle.opacity ?? 1 });
+      }
+      renderer.fillStrokes(glStrokes);
+      if (renderer.isLost()) {
+        // Lost mid-call (or was already lost and fillStrokes no-op'd) --
+        // recover onto a fresh 2D-backed canvas and redraw immediately
+        // rather than leaving this frame half-rendered.
+        redrawAll(scrollTop);
+        return;
+      }
+    } else {
+      const committedCtx = committed.getContext("2d");
+      if (!committedCtx) return;
+      committedCtx.clearRect(0, 0, committed.width, committed.height);
+      for (const stroke of strokesRef.current) {
+        const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
+        const path = strokeOutlineToPath2D(points, stroke.penStyle, true);
+        if (!path) continue;
+        committedCtx.fillStyle = stroke.penStyle.color;
+        committedCtx.globalAlpha = stroke.penStyle.opacity ?? 1;
+        committedCtx.fill(path);
+      }
+      committedCtx.globalAlpha = 1;
     }
-    committedCtx.globalAlpha = 1;
+    blitCommittedToVisible();
+  }
+
+  // Folds JUST the one newly-completed stroke into the committed canvas's
+  // EXISTING content, without clearing/refilling every other stroke --
+  // requested directly, since redrawAll's own full-refill cost scales
+  // with total stroke count, and a stroke's own completion is the one
+  // redrawAll trigger where nothing ELSE could have changed in the
+  // meantime (unlike scroll/edit/resize, all of which can move every
+  // OTHER stroke's own on-screen position too, and so still need a full
+  // redrawAll -- see stopDrawing's own call site for why only THIS one
+  // trigger qualifies). Correct only because DrawLayer is exclusively
+  // active in Draw mode (text focus -- and so edits -- is unreachable)
+  // and a single-finger stroke's own touch-action:none already blocks
+  // the browser's native scroll gesture for the gesture's own duration,
+  // so the committed canvas's content at the moment this runs is
+  // GUARANTEED to still be exactly what the last redrawAll/append left
+  // it as.
+  //
+  // Falls back to a full redrawAll whenever appending wouldn't actually
+  // be correct: the committed renderer doesn't already hold valid prior
+  // content to append onto (the very first stroke ever drawn, or a
+  // context-loss recovery that just replaced the canvas with a blank
+  // one) -- appending in either case would silently lose every
+  // previously-drawn stroke, since nothing else here knows what else was
+  // on that canvas before.
+  function appendStrokeToCommitted(stroke: Stroke, scrollTop: number) {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const existing = committedRendererRef.current;
+    const hasValidExistingContent =
+      (existing?.kind === "webgl" && !existing.renderer.isLost() && committedCanvasRef.current) ||
+      (existing?.kind === "2d" && committedCanvasRef.current);
+    if (!hasValidExistingContent) {
+      redrawAll(scrollTop);
+      return;
+    }
+
+    const { canvas: committed, kind } = ensureCommittedRenderer();
+    const canvasRect = canvas.getBoundingClientRect();
+    const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
+
+    if (kind === "webgl") {
+      const renderer = (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer;
+      const outline = computeStrokeOutline(points, stroke.penStyle, true);
+      if (outline) {
+        renderer.appendStroke({ outline, colorRgb: hexToRgb(stroke.penStyle.color), alpha: stroke.penStyle.opacity ?? 1 });
+      }
+      if (renderer.isLost()) {
+        // Lost mid-call -- the canvas's entire content (not just this
+        // stroke) is gone regardless of what was on it before; only a
+        // full redraw (onto the fresh canvas ensureCommittedRenderer will
+        // create next time) can recover it.
+        redrawAll(scrollTop);
+        return;
+      }
+    } else {
+      const committedCtx = committed.getContext("2d");
+      if (!committedCtx) return;
+      const path = strokeOutlineToPath2D(points, stroke.penStyle, true);
+      if (path) {
+        committedCtx.fillStyle = stroke.penStyle.color;
+        committedCtx.globalAlpha = stroke.penStyle.opacity ?? 1;
+        committedCtx.fill(path);
+        committedCtx.globalAlpha = 1;
+      }
+    }
     blitCommittedToVisible();
   }
 
@@ -811,9 +948,14 @@ export function DrawLayer({
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
-    const committed = getCommittedCanvas();
 
     const resize = () => {
+      // Fetched fresh on every call, not cached across them -- a lost
+      // WebGL context can replace the committed canvas element entirely
+      // mid-session (see ensureCommittedRenderer's own comment), and a
+      // cached reference here would silently keep resizing the discarded
+      // old element forever.
+      const { canvas: committed, kind } = ensureCommittedRenderer();
       const rect = container.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       // TEMP DIAGNOSTIC [dz-orient] -- forwarded to adb logcat via Tauri's
@@ -828,7 +970,14 @@ export function DrawLayer({
       for (const target of [canvas, committed]) {
         target.width = Math.max(1, Math.round(rect.width * dpr));
         target.height = Math.max(1, Math.round(rect.height * dpr));
+        // A no-op for a WebGL-backed committed canvas (getContext("2d")
+        // returns null once a canvas's context type is fixed to webgl) --
+        // that canvas's own equivalent is the renderer.resize() call
+        // below, since WebGL has no ctx.scale(dpr,dpr) analogue.
         target.getContext("2d")?.scale(dpr, dpr);
+      }
+      if (kind === "webgl") {
+        (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer.resize(rect.width, rect.height);
       }
       redrawAll(getScrollTop());
       // TEMP FIX ATTEMPT [dz-orient] -- confirmed (on a real device) that
@@ -908,6 +1057,7 @@ export function DrawLayer({
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", handleWindowResize);
+      if (committedRendererRef.current?.kind === "webgl") committedRendererRef.current.renderer.dispose();
     };
   }, []);
 
@@ -1138,13 +1288,15 @@ export function DrawLayer({
     // resolves a new one when this is null, so every later point of THIS
     // gesture reuses whatever the first point resolves below.
     rigidAnchorRef.current = null;
-    // Baseline for this gesture's own sample-rate throttle (see
-    // SAMPLE_INTERVAL_MS) -- NOT left at whatever the previous gesture set
-    // it to.
-    lastSampleTimeRef.current = event.timeStamp;
-    // Separate from lastSampleTimeRef (which gets overwritten by every
-    // later move, for throttling) -- this stays fixed at the gesture's own
-    // start, so handleTouchMove can tell "did a second finger join almost
+    // Resets pen-engine's own live point buffer AND its sample-rate-throttle
+    // origin to THIS gesture's own start timestamp -- not left at whatever
+    // the previous gesture last set it to (a new stroke started very soon
+    // after the last one ended would otherwise have its own first
+    // pointermove incorrectly throttled against a stale timestamp).
+    beginPenGesture(event.timeStamp);
+    // Separate from pen-engine's own throttle origin (overwritten by every
+    // later accepted move) -- this stays fixed at the gesture's own start,
+    // so handleTouchMove can tell "did a second finger join almost
     // immediately" from "this was already a real, ongoing single-finger
     // stroke" (see TWO_FINGER_GRACE_MS's own comment).
     gestureStartTimeRef.current = event.timeStamp;
@@ -1156,25 +1308,35 @@ export function DrawLayer({
     // valid baseline to blit from on the very first move of a new stroke.
     const firstPoint = capturePoint(event);
     pointsRef.current = [firstPoint];
-    // Resolved here too, not just in handlePointerMove -- a real,
-    // confirmed-via-testing gap in an earlier draft of this incremental
-    // cache left the gesture's own FIRST point (captured here, at
-    // pointerdown) never resolved into resolvedPointsRef at all, since only
-    // handlePointerMove ever appended to it. That left the live preview
+    // Handed to pen-engine here too, not just in handlePointerMove -- a
+    // real, confirmed-via-testing gap in an earlier draft of this
+    // incremental buffer left the gesture's own FIRST point (captured
+    // here, at pointerdown) never added to it at all, since only
+    // handlePointerMove ever appended. That left the live preview
     // permanently one point behind what was actually captured: its first
     // segment (from the pointerdown location to wherever the first move
     // landed) was silently missing until the stroke committed and
-    // "caught up" to its true, complete shape. Resolving it immediately
-    // here keeps resolvedPointsRef in lockstep with pointsRef from the very
+    // "caught up" to its true, complete shape. Adding it immediately here
+    // keeps the engine's buffer in lockstep with pointsRef from the very
     // first point onward, matching what the committed stroke (which reads
     // ALL of pointsRef via toCanvasPoints, pointerdown's point included)
     // has always rendered.
-    const resolved = resolveClientPoint(firstPoint, getScrollTop());
-    if (resolved && canvasRef.current) {
+    //
+    // Uses event.clientX/clientY directly -- NOT resolveClientPoint(firstPoint, ...)
+    // -- deliberately: capturePoint's own dx/dy (for a "pin" point) are
+    // DEFINED as event.clientX/Y minus the anchor's coords AT THIS EXACT
+    // MOMENT, so resolving that same anchor again right here, same
+    // synchronous tick, is guaranteed to reproduce event.clientX/Y exactly
+    // -- it would just re-run the identical coordsAtPos lookup
+    // capturePoint already did, for no new information. Same reasoning
+    // for a "scroll" point (yDoc encodes event.clientY + the SAME
+    // getScrollTop() value, so subtracting it back out reproduces
+    // event.clientY too). resolveClientPoint stays exactly right for a
+    // LATER redraw, once scroll/reflow could actually have changed
+    // things -- just not immediately after capture.
+    if (canvasRef.current) {
       const canvasRect = canvasRef.current.getBoundingClientRect();
-      resolvedPointsRef.current = [{ x: resolved.clientX - canvasRect.left, y: resolved.clientY - canvasRect.top, pressure: pressuresRef.current?.[0] }];
-    } else {
-      resolvedPointsRef.current = [];
+      addPenGesturePoint(event.clientX - canvasRect.left, event.clientY - canvasRect.top);
     }
   }
 
@@ -1184,16 +1346,19 @@ export function DrawLayer({
     if (isPanningRef.current) return;
 
     if (!drawingRef.current) return;
-    // Sample-rate throttle -- see SAMPLE_INTERVAL_MS's own comment. Skips
+    // Sample-rate throttle -- see shouldSamplePenGesture's own doc comment
+    // (freehandStroke.ts) and pen-engine's PEN_SAMPLE_INTERVAL_MS. Skips
     // BOTH capturing this point and redrawing for it entirely, rather than
     // e.g. capturing every point but only redrawing once per interval --
     // the extra points between samples wouldn't change the resulting
-    // perfect-freehand outline enough to matter at a 16ms cadence, and
-    // keeping them out of `pointsRef` is what actually keeps later
-    // `toCanvasPoints`/`getStroke` calls (both O(n) in this stroke's own
-    // point count) from paying for samples finer than the display can show.
-    if (event.timeStamp - lastSampleTimeRef.current < SAMPLE_INTERVAL_MS) return;
-    lastSampleTimeRef.current = event.timeStamp;
+    // outline enough to matter at a 16ms cadence, and keeping them out of
+    // `pointsRef`/the engine's own buffer is what actually keeps later
+    // `toCanvasPoints`/the outline computation (both O(n) in this stroke's
+    // own point count) from paying for samples finer than the display can
+    // show. Checked BEFORE any of this move's other work (capturing an
+    // anchor point, resolving it to canvas space) -- a rejected sample
+    // should do none of that, not just skip the redraw.
+    if (!shouldSamplePenGesture(event.timeStamp)) return;
 
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
@@ -1207,31 +1372,31 @@ export function DrawLayer({
     // comment for why.
     blitCommittedToVisible();
 
-    // Resolve ONLY the point just captured, not the whole stroke so far --
-    // see resolvedPointsRef's own comment for why re-resolving every
-    // earlier point on every move was pure, safe-to-cut redundant work.
-    // Matches toCanvasPoints' own "skip, don't guess" behavior for a point
-    // that fails to resolve (e.g. mid-startup-window): nothing is appended,
-    // so this move's outline is simply built from one fewer point, same as
-    // toCanvasPoints silently omitting it from its own `result` array would.
-    const resolved = resolveClientPoint(newPoint, getScrollTop());
-    if (resolved) {
-      const canvasRect = canvas.getBoundingClientRect();
-      const pressure = pressuresRef.current?.[pointsRef.current.length - 1];
-      resolvedPointsRef.current.push({ x: resolved.clientX - canvasRect.left, y: resolved.clientY - canvasRect.top, pressure });
-    }
+    // Hands the point just captured to pen-engine -- NOT by calling
+    // resolveClientPoint(newPoint, ...) first, which would redundantly
+    // re-run the exact coordsAtPos lookup capturePoint just did for this
+    // same anchor, in this same synchronous tick (see handlePointerDown's
+    // own, more detailed comment on why that's provably always
+    // event.clientX/clientY again, for both "pin" and "scroll" points).
+    // This was a real, confirmed-via-profiling cost: `pin` mode's
+    // capturePoint already pays one coordsAtPos call per point to compute
+    // dx/dy -- calling resolveClientPoint right after doubled that to two
+    // per point during live drawing specifically (not completed-stroke
+    // redraws, which still need it -- see toCanvasPoints/redrawAll).
+    const canvasRect = canvas.getBoundingClientRect();
+    addPenGesturePoint(event.clientX - canvasRect.left, event.clientY - canvasRect.top);
 
-    // Cheap uniform-width LIVE PREVIEW, not perfect-freehand's own tapered
+    // Cheap uniform-width LIVE PREVIEW, not the engine's own tapered
     // outline -- see buildLivePreviewLine's own doc comment for why
-    // (recomputing getStroke's full smoothing/outline geometry here, every
-    // move, was the second confirmed O(n)-in-stroke-length per-move cost,
-    // alongside the point-resolution one resolvedPointsRef already fixed).
+    // (recomputing the full smoothing/outline geometry here, every move,
+    // was the second confirmed O(n)-in-stroke-length per-move cost,
+    // alongside the point-resolution one the engine's own buffer fixed).
     // The stroke's true tapered shape still renders exactly once, via
     // strokeOutlineToPath2D, the instant the gesture ends -- stopDrawing's
     // own redrawAll call folds the just-finished stroke into the committed
     // canvas with `last: true`, so nothing extra is needed here to produce
     // the final look; this block ONLY ever draws the in-progress preview.
-    const points = resolvedPointsRef.current;
+    const points = getPenGestureLivePoints();
     if (points.length === 0) return;
     ctx.globalAlpha = penStyle.opacity ?? 1;
     if (points.length === 1) {
@@ -1259,7 +1424,8 @@ export function DrawLayer({
 
   function stopDrawing() {
     if (drawingRef.current && pointsRef.current.length > 0) {
-      strokesRef.current.push({ points: pointsRef.current, penStyle, pressures: pressuresRef.current ?? undefined });
+      const finishedStroke: Stroke = { points: pointsRef.current, penStyle, pressures: pressuresRef.current ?? undefined };
+      strokesRef.current.push(finishedStroke);
       if (editorRef.current) {
         syncInkSingle();
       } else {
@@ -1274,13 +1440,14 @@ export function DrawLayer({
         );
         for (const chunkId of chunkIds) syncInkForChunk(chunkId);
       }
-      // Folds the just-finished stroke into the committed baseline -- see
-      // redrawAll's own comment on why this can't be skipped.
-      redrawAll(getScrollTop());
+      // Folds JUST the just-finished stroke into the committed baseline --
+      // see appendStrokeToCommitted's own comment on why this (rather than
+      // redrawAll's full refill) is correct specifically here.
+      appendStrokeToCommitted(finishedStroke, getScrollTop());
     }
     drawingRef.current = false;
     pointsRef.current = [];
-    resolvedPointsRef.current = [];
+    resetPenGesture();
     rigidAnchorRef.current = null;
     pressuresRef.current = null;
   }
@@ -1297,7 +1464,7 @@ export function DrawLayer({
   function discardDrawing() {
     drawingRef.current = false;
     pointsRef.current = [];
-    resolvedPointsRef.current = [];
+    resetPenGesture();
     rigidAnchorRef.current = null;
     pressuresRef.current = null;
     redrawAll(getScrollTop());
