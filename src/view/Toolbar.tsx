@@ -421,7 +421,7 @@ export function Toolbar({
       <button
         type="button"
         className="mode-header-button"
-        title="Sketch (fixed position, not saved)"
+        title="Sketch (fixed position, saved)"
         aria-label="Sketch"
         aria-pressed={anchorMode === "sketch"}
         data-active={anchorMode === "sketch" || undefined}
@@ -477,6 +477,14 @@ export function Toolbar({
     return true;
   };
 
+  // Chemistry (SMILES) reuses the exact same generic-modal pattern as
+  // LaTeX above, not Mermaid's dedicated-modal one -- see
+  // CodeBlockEditorModal.tsx's own top comment for why.
+  const insertChemistry: Command = (_state, dispatch) => {
+    if (dispatch) onOpenCodeEditor({ language: "Chemistry", initialSource: "", replace: null });
+    return true;
+  };
+
   // Not a real ProseMirror command (nothing in the document changes) -- a
   // plain Command shape just so this toggle fits the same ToolbarItem/
   // ToolbarItemButton model as everything else in the Code row.
@@ -520,6 +528,7 @@ export function Toolbar({
             { label: "{ }", title: "Code block", command: insertCode, isActive: (s) => isNodeActive(s, schema.nodes.code_block!) },
             { label: "◇", title: "Mermaid diagram", command: insertMermaid },
             { label: "∑", title: "LaTeX block", command: insertLatex },
+            { label: "⚛", title: "Chemistry (SMILES)", command: insertChemistry },
             // TODO.md item 6 -- inline math, a tap-to-prompt insert (same
             // window.prompt precedent as Media row's Video/Audio below),
             // distinct from the block-level "LaTeX block" item above it.

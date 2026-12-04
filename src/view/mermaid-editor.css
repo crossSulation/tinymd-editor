@@ -52,6 +52,19 @@
   background: rgba(0, 0, 0, 0.06);
 }
 
+/* Toggled-on state for a plain icon button used as a toggle (currently
+   just the ✋ Drag mode button) -- `.mermaid-editor-icon-button` itself has
+   no selected-state styling of its own (every other use is a momentary
+   action: Close, Zoom in/out), so a `data-active` toggle here was
+   otherwise visually indistinguishable from off. Same blue-background/
+   blue-text/bold look this file's own dropdown-option and segmented-
+   control active states already use, for a consistent "this is the
+   currently selected choice" language across every toggle in this modal. */
+.mermaid-editor-icon-button[data-active="true"] {
+  background: #eaf1fe;
+  color: #1d4ed8;
+}
+
 .mermaid-editor-title {
   display: flex;
   flex-direction: column;
@@ -416,13 +429,69 @@
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  /* `safe center`, not a plain `center` -- a real, confirmed bug for a
+     multi-line chemistry block's own gallery (chemistryPreview.ts's
+     renderChemistryStructures): centering a flex item TALLER than this
+     canvas pushes roughly half of it into negative, off-the-top space that
+     a flexbox's own overflow:auto scroll range doesn't reliably expose --
+     confirmed directly by measuring a 6-molecule gallery (2467px tall)
+     inside a 619px canvas: two molecules landed at NEGATIVE `top` (scrolled
+     out of view above, unreachable), two more past the canvas's own bottom
+     edge. `safe` (CSS Box Alignment) keeps the existing centered look for
+     anything that already fits (a normal equation/diagram/small-molecule
+     block, unaffected), falling back to start-alignment ONLY once centering
+     would otherwise make part of the content inaccessible -- the exact
+     "don't hide what you can't fit" behavior wanted here, with no JS/layout
+     logic of its own needed. */
+  align-items: safe center;
+  justify-content: safe center;
   overflow: auto;
+  /* Containing block for `.mermaid-editor-preview-svg-host`'s own
+     `position: absolute` below -- without this, the host would position
+     against some further, unrelated ancestor instead of this canvas. */
+  position: relative;
+}
+
+/* An invisible SIBLING of the content host (NOT a wrapper around it -- a
+   first attempt built it as a wrapper, passed every CDP regression test,
+   and was rejected after the user confirmed on a real device that it
+   broke the rendered scale; this element never nests anything new around
+   the host at all). Explicitly sized (via JS, see
+   usePinchZoomPan.ts's syncScaledWrapperSize) to the host's own natural
+   size times the current zoom factor -- real layout-box sizing, not
+   inferred from the transform on the host below, so this canvas's own
+   `overflow: auto` has a genuine, cross-engine-reliable scrollable region
+   to work with at any zoom level. Being a normal, in-flow flex item (no
+   `flex: none`, same default flex-shrink:1 shrink-to-fit sizing a direct
+   flex child already gets), it's also what this canvas's own
+   `align-items/justify-content: safe center` above centers -- the host
+   itself (see below) is positioned to exactly overlay wherever that
+   centering places this spacer, so the net visual result (centered when
+   small, scrollable when oversized) is unchanged from before any of this
+   zoom work. */
+.mermaid-editor-preview-spacer {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .mermaid-editor-preview-svg-host {
-  transform-origin: center;
+  /* Taken out of flow so its own box doesn't double up with the spacer's
+     (both would otherwise occupy space as flex items) -- `top`/`left` are
+     set via JS (syncScaledWrapperSize) to exactly match the spacer's own
+     `offsetLeft`/`offsetTop`, so this element visually overlays wherever
+     the spacer ended up, including when the canvas's own flex centering
+     moved it. Being `position: absolute` also gives this element genuine
+     shrink-to-fit sizing (like a float) based purely on its own content --
+     including a multi-row, flex-wrapped chemistry gallery -- with no
+     wrapper/flex-shrink juggling needed to get a correct natural-size
+     reading. */
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* top left, not center: `top`/`left` above position this element's own
+     top-left corner, so scaling should expand from that same corner to
+     stay aligned with it. */
+  transform-origin: top left;
 }
 
 .mermaid-editor-preview-svg-host svg {

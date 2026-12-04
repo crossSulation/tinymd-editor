@@ -188,6 +188,20 @@
   color: rgba(0, 0, 0, 0.5);
 }
 
+/* A chemistry block's own gallery wrapper (chemistryPreview.ts's
+   renderChemistryStructures) -- one <svg> (or one error <pre>) per
+   non-blank SMILES line, laid out side by side and wrapping rather than
+   each forcing its own full-width row. Used both by the inline code-block
+   preview (here) and CodeBlockEditorModal.tsx's own live-preview pane
+   (that pane's own scale-zoom transform already applies to this whole
+   container, so no separate rule is needed there). */
+.chemistry-structures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
 /* Code + its rendered preview (e.g. a Mermaid diagram) side by side instead
    of stacked. Only applies when a preview panel actually exists in the DOM
    (Milkdown's PreviewPanel renders nothing for languages with no preview),

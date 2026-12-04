@@ -82,6 +82,13 @@ const ITEMS: SlashItem[] = [
   // never actually called, just present to satisfy SlashItem's shape.
   { id: "code", label: "Code block", keywords: "code block", hint: "```", icon: "m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14", group: "Rich blocks", run: () => {} },
   { id: "latex", label: "LaTeX block", keywords: "latex math equation", hint: "$$", icon: "M18 5H6l6 7-6 7h12", group: "Rich blocks", run: () => {} },
+  // Special-cased by id in runItem below (opens CodeBlockEditorModal.tsx
+  // with language="Chemistry", same pattern as "latex" above) -- `run`
+  // here is never actually called, just present to satisfy SlashItem's
+  // shape. No design-canvas artboard shows this item (added after the
+  // original 13), so the icon is a plain hand-drawn atom/orbital glyph,
+  // same precedent as "inline-math"'s own icon below.
+  { id: "chemistry", label: "Chemistry (SMILES)", keywords: "chemistry molecule smiles structure", hint: "", icon: "M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M12 2a10 10 0 0 1 8.66 15M12 22a10 10 0 0 1-8.66-15", group: "Rich blocks", run: () => {} },
   // TODO.md item 6 -- inline math, distinct from "LaTeX block" above (a
   // single `$...$` equation inline in a paragraph, not its own block). No
   // design-canvas artboard shows this item (it wasn't one of the original
@@ -190,6 +197,8 @@ export function SlashMenu({ editor, commands, onOpenMermaidEditor, onOpenCodeEdi
       onOpenCodeEditor({ language: "", initialSource: "", replace: null });
     } else if (item.id === "latex") {
       onOpenCodeEditor({ language: "LaTeX", initialSource: "", replace: null });
+    } else if (item.id === "chemistry") {
+      onOpenCodeEditor({ language: "Chemistry", initialSource: "", replace: null });
     } else {
       item.run(view, editor, commands);
     }

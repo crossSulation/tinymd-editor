@@ -13,12 +13,24 @@ export type EditorMode = "text" | "draw";
 //     The default and only text-anchored mode a NEW stroke can be drawn
 //     with.
 //   - "sketch": drawn at a fixed screen/scroll position, independent of
-//     document content entirely (DrawLayer.tsx's existing scroll-
-//     anchoring, previously only ever used as an automatic startup-window
-//     fallback -- now also a deliberate, user-chosen mode). Does NOT
-//     persist across reload, same existing limitation scroll-anchored
-//     points already had -- there's no stable, cross-session meaning for a
-//     raw scrollTop, so there's nothing worth saving for one.
+//     document content entirely (DrawLayer.tsx's own `SketchPoint`,
+//     distinct from the `ScrollPoint` kind the startup-window fallback
+//     still uses -- same math, different kind so only a DELIBERATE sketch
+//     stroke persists). Stored as an absolute offset from the top of the
+//     scrollable content (`clientY + scrollTop` at capture time, the same
+//     value a raw scrollTop-relative point already carried), which IS
+//     stable to save: unlike a live scrollTop (meaningless without knowing
+//     where the viewport happened to be scrolled to at that moment), this
+//     offset is a property of the rendered document's own layout, and
+//     redraws correctly as long as nothing has changed the layout ABOVE a
+//     given stroke since it was drawn -- the exact same "doesn't reflow if
+//     content shifts" contract sketch mode already has for live edits
+//     WITHIN a session, now also covering edits made in an EARLIER
+//     session. Persists for the single-instance editor path only (see
+//     inkPersistence.ts's `InkStroke.sketchPoints`); the virtualized path
+//     has no single chunk a whole-document-relative offset naturally
+//     belongs to, so a sketch stroke drawn there stays session-only, same
+//     as before -- a known, explicit scope boundary, not an oversight.
 //
 // A third mode, "markup" (per-POINT anchoring -- each point tracks its own
 // nearby text independently, so a stroke could reflow/distort as that

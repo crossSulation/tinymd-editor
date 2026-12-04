@@ -16,6 +16,7 @@ import { keymap, EditorView as CodeMirrorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { mermaidLanguage, renderMermaidPreview } from "./mermaidPreview";
 import { renderLatexPreview } from "./latexPreview";
+import { chemistryLanguage, renderChemistryPreview } from "./chemistryPreview";
 import { createPlaceholderPlugin } from "./placeholder";
 import { createClickPastEndPlugin } from "./clickPastEnd";
 import { createCodeBlockExitKeymap } from "./codeBlockExitKeymap";
@@ -129,7 +130,7 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
 
       ctx.update(codeBlockConfig.key, (prev) => ({
         ...prev,
-        languages: [...languages, mermaidLanguage],
+        languages: [...languages, mermaidLanguage, chemistryLanguage],
         // CodeMirrorView.editable.of(false), not a Compartment -- unlike
         // Wrap (a real, user-toggleable setting), this is permanent: ALL
         // code/LaTeX/Mermaid editing now happens exclusively in a dedicated
@@ -157,13 +158,16 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
         renderPreview: (language, content, applyPreview) => {
           // Composed here (not a separate $prose plugin) deliberately --
           // see codeBlockEditButton.ts's own top comment for why this slot
-          // (already shared by Mermaid/LaTeX below, since it can only hold
-          // one function at a time) turns out to be exactly the right
-          // trigger for the edit button too, not just a convenient place to
-          // add a third participant.
+          // (already shared by Mermaid/LaTeX/Chemistry below, since it can
+          // only hold one function at a time) turns out to be exactly the
+          // right trigger for the edit button too, not just a convenient
+          // place to add a fourth participant.
           scheduleCodeBlockEditButtons(ctx, onEditCodeBlock);
           const mermaid = renderMermaidPreview(language, content, applyPreview);
-          return mermaid !== null ? mermaid : renderLatexPreview(language, content);
+          if (mermaid !== null) return mermaid;
+          const latex = renderLatexPreview(language, content);
+          if (latex !== null) return latex;
+          return renderChemistryPreview(language, content, applyPreview);
         },
         // Requested directly: Mermaid/LaTeX blocks should show ONLY their
         // rendered preview inline, never the raw source alongside it, and

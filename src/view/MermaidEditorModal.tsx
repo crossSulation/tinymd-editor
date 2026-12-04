@@ -21,6 +21,7 @@ import {
 } from "./mermaidEditorKit";
 import { loadMermaid } from "./mermaidPreview";
 import { useKeyboardInset } from "./useKeyboardInset";
+import { usePinchZoomPan, useDragModePan, useSyncScaledWrapperOnZoom, syncScaledWrapperSize } from "./usePinchZoomPan";
 
 export interface MermaidEditorModalProps {
   initialSource: string;
@@ -74,6 +75,8 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
   const shapeDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const cmViewRef = useRef<CodeMirrorView | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
+  const previewCanvasRef = useRef<HTMLDivElement | null>(null);
+  const spacerRef = useRef<HTMLDivElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [source, setSource] = useState(initialSource);
   // Same bridge this app's own editor-mount/Toolbar already rely on --
@@ -85,6 +88,20 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
   const keyboardInset = useKeyboardInset();
   const [zoom, setZoom] = useState(100);
   const [previewLine, setPreviewLine] = useState<number | null>(null);
+  // ✋ "Drag mode" toggle, next to Fit -- see useDragModePan's own doc
+  // comment for why this is a separate hook/mechanism from the always-on
+  // two-finger pinch/pan above, not a replacement for it.
+  const [dragMode, setDragMode] = useState(false);
+  usePinchZoomPan(previewCanvasRef, zoom, setZoom, MIN_ZOOM, MAX_ZOOM);
+  useDragModePan(previewCanvasRef, dragMode);
+  useSyncScaledWrapperOnZoom(previewRef, spacerRef, zoom);
+  // Read fresh from the content-render effect below without listing `zoom`
+  // as one of ITS dependencies -- that effect should only actually re-run
+  // mermaid.render() when `source` changes, not spuriously re-render the
+  // identical diagram on every zoom tick too (the dedicated zoom-only sync
+  // above already handles a pure zoom change with no wasted re-render).
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   const diagramType = detectDiagramType(source);
   const currentTypeOption = DIAGRAM_TYPES.find((option) => option.id === diagramType) ?? null;
@@ -186,16 +203,19 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
       if (!host) return;
       if (!source.trim()) {
         host.innerHTML = "";
+        syncScaledWrapperSize(previewRef.current, spacerRef.current, zoomRef.current);
         return;
       }
       loadMermaid()
         .then((mermaid) => mermaid.render(`mermaid-editor-${++mermaidRenderIdCounter}`, source))
         .then(({ svg }) => {
           if (previewRef.current) previewRef.current.innerHTML = svg;
+          syncScaledWrapperSize(previewRef.current, spacerRef.current, zoomRef.current);
         })
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : "Invalid diagram";
           if (previewRef.current) previewRef.current.innerHTML = `<pre class="mermaid-editor-error">${escapeHtml(message)}</pre>`;
+          syncScaledWrapperSize(previewRef.current, spacerRef.current, zoomRef.current);
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => {
@@ -222,7 +242,7 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
 
   function handleFit() {
     const svg = previewRef.current?.querySelector("svg");
-    const container = previewRef.current?.parentElement;
+    const container = previewCanvasRef.current;
     if (!svg || !container) return;
     const svgBox = svg.getBoundingClientRect();
     const naturalWidth = svgBox.width / (zoom / 100);
@@ -342,7 +362,8 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
             Live preview
             <span className="mermaid-editor-rendered-badge">✓ Rendered</span>
           </div>
-          <div className="mermaid-editor-preview-canvas">
+          <div className="mermaid-editor-preview-canvas" ref={previewCanvasRef}>
+            <div className="mermaid-editor-preview-spacer" ref={spacerRef} />
             <div className="mermaid-editor-preview-svg-host" style={{ transform: `scale(${zoom / 100})` }} ref={previewRef} />
           </div>
           <div className="mermaid-editor-preview-footer">
@@ -357,6 +378,17 @@ export function MermaidEditorModal({ initialSource, onDone, onClose }: MermaidEd
               </button>
               <button type="button" className="mermaid-editor-fit" onClick={handleFit}>
                 Fit
+              </button>
+              <button
+                type="button"
+                className="mermaid-editor-icon-button"
+                aria-label="Drag mode"
+                title={dragMode ? "Drag mode on -- click/touch-drag to pan" : "Drag mode -- click/touch-drag to pan"}
+                aria-pressed={dragMode}
+                data-active={dragMode || undefined}
+                onClick={() => setDragMode((d) => !d)}
+              >
+                ✋
               </button>
             </div>
           </div>

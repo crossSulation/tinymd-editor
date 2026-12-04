@@ -6,16 +6,28 @@ import { $nodeSchema, $remark } from "@milkdown/kit/utils";
 // NOT the same shape as DrawLayer.tsx's own live `PmPoint`/`Stroke`: this is
 // the on-disk/wire format (base64-JSON inside the markdown), DrawLayer.tsx
 // converts to/from its own internal representation at the boundary (see its
-// readInkData/writeInkData call sites). Only PM-anchored points are ever
-// persisted -- scroll-anchored ones (virtualized documents, or anything
-// drawn before the single instance finishes mounting) have no stable
-// cross-session meaning (a raw scrollTop means nothing on a different
-// device/viewport) and stay session-only, same scope line already drawn for
-// reflow-anchoring itself.
+// readInkData/writeInkData call sites). PM-anchored points persist this way;
+// a "sketch"-mode stroke persists via the separate `sketchPoints` field below
+// instead (its points aren't anchored to any document position at all, so
+// they can't share this shape). Scroll-anchored points reached via the
+// startup-window FALLBACK (not a deliberate sketch choice -- see
+// DrawLayer.tsx's `ScrollPoint` vs `SketchPoint`) still have no stable
+// cross-session meaning and stay session-only, same as before.
 export interface InkPoint {
   pos: number;
   dx: number;
   dy: number;
+}
+
+// A "sketch"-mode point's persisted shape: an absolute offset from the top
+// of the scrollable content (`clientY + scrollTop` at capture time), not a
+// document position -- see DrawAnchorMode's own doc comment (drawTypes.ts)
+// for why this is stable enough to save despite not tracking content at
+// all. Single-instance editor only; see that same doc comment for why the
+// virtualized path doesn't persist sketch strokes.
+export interface InkSketchPoint {
+  clientX: number;
+  yDoc: number;
 }
 
 export interface InkStroke {
@@ -32,6 +44,15 @@ export interface InkStroke {
    * round-trips to/from the live in-memory point kind.
    */
   rigid?: boolean;
+  /**
+   * Present (non-empty) for a "sketch"-mode stroke instead of `points`,
+   * which stays `[]` in that case -- mutually exclusive with `points`/
+   * `rigid`, a given stroke is always exactly one kind (capturePoint never
+   * mixes kinds within a gesture). Added as a new optional field, not a `v`
+   * bump, for the same reason `rigid` was: an existing document with no
+   * sketch strokes needs no migration.
+   */
+  sketchPoints?: InkSketchPoint[];
 }
 
 export interface InkData {

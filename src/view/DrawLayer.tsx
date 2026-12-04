@@ -153,6 +153,20 @@ interface ScrollPoint {
   yDoc: number;
 }
 
+// Identical shape and resolution math to ScrollPoint, but a DELIBERATE
+// "sketch" mode capture rather than an automatic startup-window/failed-pin
+// fallback -- kept as a separate kind (not reusing "scroll") specifically
+// so persistence (syncInkSingle/rehydration below) can tell the two apart:
+// a sketch point is worth saving (see inkPersistence.ts's `InkSketchPoint`
+// and DrawAnchorMode's own doc comment for why an absolute scroll-space
+// offset IS stable enough to persist, unlike a live scrollTop), a true
+// fallback scroll point isn't.
+interface SketchPoint {
+  kind: "sketch";
+  clientX: number;
+  yDoc: number;
+}
+
 // "Pin" mode's whole-stroke-rigid analogue of PmPoint/PmChunkPoint: same
 // shape (a position plus a pixel offset from it), but every point of ONE
 // stroke shares the IDENTICAL `pos` -- the stroke's single resolved block
@@ -180,7 +194,7 @@ interface PmChunkRigidPoint {
   dy: number;
 }
 
-type StrokePoint = PmPoint | PmChunkPoint | PmRigidPoint | PmChunkRigidPoint | ScrollPoint;
+type StrokePoint = PmPoint | PmChunkPoint | PmRigidPoint | PmChunkRigidPoint | ScrollPoint | SketchPoint;
 
 interface Stroke {
   points: StrokePoint[];
@@ -600,9 +614,16 @@ export function DrawLayer({
         }
       }
     }
-    // "sketch" mode, or a "pin" resolution that failed (no live editor/chunk
-    // yet -- the startup window Toolbar.tsx's `drawDisabled` already
-    // prevents in practice, but handled gracefully regardless).
+    // "sketch" mode: a deliberate choice, not a fallback -- captured as a
+    // distinct, PERSISTABLE kind (see SketchPoint's own comment).
+    if (anchorModeRef.current === "sketch") {
+      return { kind: "sketch", clientX: event.clientX, yDoc: event.clientY + getScrollTop() };
+    }
+    // A "pin" resolution that failed (no live editor/chunk yet -- the
+    // startup window Toolbar.tsx's `drawDisabled` already prevents in
+    // practice, but handled gracefully regardless). Deliberately the
+    // non-persistable "scroll" kind, not "sketch" -- this is an unexpected
+    // fallback, not something the user chose.
     return { kind: "scroll", clientX: event.clientX, yDoc: event.clientY + getScrollTop() };
   }
 
@@ -632,7 +653,7 @@ export function DrawLayer({
   // reload," not the save path, which turned out to already be correct by
   // this point.
   function resolveClientPoint(point: StrokePoint, scrollTop: number): { clientX: number; clientY: number } | null {
-    if (point.kind === "scroll") return { clientX: point.clientX, clientY: point.yDoc - scrollTop };
+    if (point.kind === "scroll" || point.kind === "sketch") return { clientX: point.clientX, clientY: point.yDoc - scrollTop };
     const liveEditor =
       point.kind === "pm" || point.kind === "pm-rigid" ? editorRef.current : (getChunkEditorRef.current?.(point.chunkId) ?? null);
     if (!liveEditor) return null;
@@ -885,12 +906,21 @@ export function DrawLayer({
       const strokes: InkStroke[] = [];
       for (const stroke of strokesRef.current) {
         const points = stroke.points.filter((p): p is PmPoint | PmRigidPoint => p.kind === "pm" || p.kind === "pm-rigid");
-        if (points.length === 0) continue;
-        const rigid = points[0]!.kind === "pm-rigid";
+        if (points.length > 0) {
+          const rigid = points[0]!.kind === "pm-rigid";
+          strokes.push({
+            penStyle: toInkPenStyle(stroke.penStyle),
+            points: points.map((p) => ({ pos: p.pos, dx: p.dx, dy: p.dy })),
+            ...(rigid ? { rigid: true } : {}),
+          });
+          continue;
+        }
+        const sketchPoints = stroke.points.filter((p): p is SketchPoint => p.kind === "sketch");
+        if (sketchPoints.length === 0) continue;
         strokes.push({
           penStyle: toInkPenStyle(stroke.penStyle),
-          points: points.map((p) => ({ pos: p.pos, dx: p.dx, dy: p.dy })),
-          ...(rigid ? { rigid: true } : {}),
+          points: [],
+          sketchPoints: sketchPoints.map((p) => ({ clientX: p.clientX, yDoc: p.yDoc })),
         });
       }
       const data: InkData | null = strokes.length > 0 ? { v: 1, strokes } : null;
@@ -1104,9 +1134,12 @@ export function DrawLayer({
       if (data) {
         strokesRef.current = data.strokes.map((stroke) => ({
           penStyle: { id: "restored", label: "Restored", color: stroke.penStyle.color, width: stroke.penStyle.width, opacity: stroke.penStyle.opacity },
-          points: stroke.points.map((p): PmPoint | PmRigidPoint =>
-            stroke.rigid ? { kind: "pm-rigid", pos: p.pos, dx: p.dx, dy: p.dy } : { kind: "pm", pos: p.pos, dx: p.dx, dy: p.dy },
-          ),
+          points:
+            stroke.sketchPoints && stroke.sketchPoints.length > 0
+              ? stroke.sketchPoints.map((p): SketchPoint => ({ kind: "sketch", clientX: p.clientX, yDoc: p.yDoc }))
+              : stroke.points.map((p): PmPoint | PmRigidPoint =>
+                  stroke.rigid ? { kind: "pm-rigid", pos: p.pos, dx: p.dx, dy: p.dy } : { kind: "pm", pos: p.pos, dx: p.dx, dy: p.dy },
+                ),
         }));
         redrawAll(getScrollTop());
       }
