@@ -294,9 +294,16 @@
   letter-spacing: 0.02em;
 }
 
+/* A responsive grid of cards (requested directly), not the flat
+   auto-wrapping flex row this used to be -- `auto-fill`/`minmax` sizes
+   itself to however many items a row actually has (3, for Media; ~20,
+   for Table's own Row/Column/Cells rows) with no per-row column count to
+   maintain by hand, the same reasoning the flex-wrap version it replaces
+   already had, just grid-based so every card in a row lines up into
+   actual columns instead of a ragged wrap. */
 .toolbar-group-row-items {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
   gap: 0.5rem;
 }
 
@@ -356,6 +363,81 @@
    :hover -- shows when the cursor/selection is already inside that mark/node. */
 .toolbar-button[data-active="true"] {
   background: #eaf1fe;
+  color: #1d4ed8;
+}
+
+/* Group-panel "card" variant (requested directly) -- icon/swatch plus a
+   visible, readable caption, replacing the icon-only `.toolbar-button`
+   look ONLY inside a group panel (ToolbarItemButton's own `variant` prop);
+   the default row/media row/pinned Undo-Paging-keyboard buttons are
+   unaffected, still icon-only `.toolbar-button`s. A real bordered card
+   (not just a differently-shaped button) since there's no longer a
+   compact flex-row of icons to visually group these by proximity alone --
+   the border is what reads as "one tappable unit" now that each item has
+   two lines of content instead of one glyph. */
+.toolbar-item-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 64px;
+  padding: 0.5rem 0.35rem;
+  border: 1px solid #dde0e5;
+  border-radius: 10px;
+  background: #fff;
+  color: #3a3f47;
+  font: inherit;
+  cursor: pointer;
+}
+
+.toolbar-item-card:active:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.toolbar-item-card:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.toolbar-item-card[data-active="true"] {
+  background: #eaf1fe;
+  border-color: #1d4ed8;
+  color: #1d4ed8;
+}
+
+.toolbar-item-card-icon {
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+/* The swatch (Color/Cell-color/Column-fill rows) stands in for the icon
+   line directly -- same element, no extra wrapper needed. */
+.toolbar-item-card-icon .toolbar-swatch {
+  width: 24px;
+  height: 24px;
+}
+
+.toolbar-item-card[data-active="true"] .toolbar-swatch {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px #1d4ed8;
+}
+
+/* Clamped to 2 lines rather than left to wrap freely -- some captions are
+   genuinely long (e.g. "Fill column: Red", "Toggle header-column style
+   (not saved)"), and letting those grow a card taller than its neighbors
+   would break the grid's otherwise-uniform row heights. */
+.toolbar-item-card-label {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.7rem;
+  line-height: 1.15;
+  text-align: center;
+  color: #5b616b;
+}
+
+.toolbar-item-card[data-active="true"] .toolbar-item-card-label {
   color: #1d4ed8;
 }
 

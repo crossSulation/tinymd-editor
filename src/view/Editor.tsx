@@ -11,7 +11,7 @@ import { SlashMenu } from "./SlashMenu";
 import { FloatingToolbar } from "./floatingToolbar";
 import { DrawLayer } from "./DrawLayer";
 import { PagingLayer } from "./PagingLayer";
-import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode } from "./drawTypes";
+import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode, type SelectionTool } from "./drawTypes";
 import { penEngineReady } from "./freehandStroke";
 import { VirtualizedEditorBody } from "./VirtualizedEditorBody";
 import { VirtualizedEditorController } from "./virtualizedEditorController";
@@ -124,6 +124,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const [mode, setMode] = useState<EditorMode>("text");
   const [penStyle, setPenStyle] = useState<PenStyle>(PEN_STYLES[0]!);
   const [anchorMode, setAnchorMode] = useState<DrawAnchorMode>("pin");
+  // UX_PLAN.md Phase 11 -- see `SelectionTool`'s own doc comment.
+  const [selectionTool, setSelectionTool] = useState<SelectionTool>("none");
   const [pagingMode, setPagingMode] = useState(false);
   // Full-screen Mermaid authoring surface (UX_PLAN.md Phase 6) -- null
   // means closed. Opened by Toolbar.tsx's "Mermaid diagram" insert action
@@ -458,6 +460,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           active={mode === "draw"}
           penStyle={penStyle}
           anchorMode={anchorMode}
+          selectionTool={selectionTool}
           // The single, stable instance gets real reflow-anchoring directly
           // against it. The virtualized path's `editor` is whichever chunk
           // currently has focus (a transient, per-chunk view that gets
@@ -504,6 +507,8 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           onClearDrawing={() => drawClearHandlerRef.current?.()}
           anchorMode={anchorMode}
           onAnchorModeChange={setAnchorMode}
+          selectionTool={selectionTool}
+          onSelectionToolChange={setSelectionTool}
           pagingMode={pagingMode}
           onPagingModeChange={setPagingMode}
           onOpenMermaidEditor={setMermaidEditRequest}

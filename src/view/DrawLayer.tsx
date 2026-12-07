@@ -10,8 +10,9 @@ import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { readInkData, writeInkData, INK_SYNC_META, type InkData, type InkStroke } from "./inkPersistence";
 import { CONTENT_REPLACE_META } from "./dirtyPlugin";
-import type { PenStyle, DrawAnchorMode } from "./drawTypes";
+import type { PenStyle, DrawAnchorMode, SelectionTool } from "./drawTypes";
 import { createWebglStrokeRenderer, hexToRgb, type WebglStrokeRenderer } from "./webglStrokeRenderer";
+import { rectFromCorners, unionRects, boundingBoxOfPoints, pointInRect, pointInPolygon, type CanvasPoint, type SelectionRect } from "./inkSelection";
 import {
   strokeOutlineToPath2D,
   computeStrokeOutline,
@@ -119,6 +120,16 @@ export interface DrawLayerProps {
    * sites.
    */
   anchorMode: DrawAnchorMode;
+  /**
+   * UX_PLAN.md Phase 11 -- which selection tool (if any) Toolbar.tsx's
+   * draw row has toggled on. "none" (the default) leaves pointer gestures
+   * on this canvas drawing ink as normal; "rect"/"lasso" instead capture a
+   * selection shape and, on pointer-up, select whichever strokes have at
+   * least one resolved point inside it (see `finishSelectionGesture`).
+   * Orthogonal to `anchorMode`/`penStyle` -- see `SelectionTool`'s own doc
+   * comment (drawTypes.ts).
+   */
+  selectionTool: SelectionTool;
 }
 
 interface PmPoint {
@@ -217,6 +228,14 @@ interface Stroke {
 /** The one shared anchor resolved for a "pin"-mode gesture -- see `resolveRigidAnchor`. */
 type RigidAnchor = { kind: "pm-rigid"; pos: number } | { kind: "pm-chunk-rigid"; chunkId: string; pos: number };
 
+// A rect/lasso selection gesture's own in-progress shape, tracked entirely
+// in CANVAS-space coordinates (unlike ink's StrokePoint variants, which
+// anchor to document positions/scroll offsets) -- a selection shape is
+// discarded the instant the gesture ends regardless of outcome (it's never
+// "committed" the way a finished ink stroke is), so there's no need for it
+// to survive a scroll/reflow mid-gesture the way persisted ink does.
+type SelectionGesture = { kind: "rect"; start: CanvasPoint; current: CanvasPoint } | { kind: "lasso"; path: CanvasPoint[] };
+
 // The sample-rate throttle (one sample per display frame at ~60fps,
 // regardless of how fast the input device itself reports -- some
 // digitizers/trackpads fire `pointermove` at 90-240Hz) now lives in
@@ -309,9 +328,11 @@ export function DrawLayer({
   onChunkInkPersisted,
   registerClearHandler,
   anchorMode,
+  selectionTool,
 }: DrawLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const selectionActionsRef = useRef<HTMLDivElement | null>(null);
   const drawingRef = useRef(false);
   // Every completed stroke, as vector data -- the source of truth this
   // canvas is repainted FROM (on scroll, on resize, on every doc-changing
@@ -395,6 +416,21 @@ export function DrawLayer({
   getChunkEditorRef.current = getChunkEditor;
   const anchorModeRef = useRef(anchorMode);
   anchorModeRef.current = anchorMode;
+  const selectionToolRef = useRef(selectionTool);
+  selectionToolRef.current = selectionTool;
+  // Indices into `strokesRef.current` that are currently selected --
+  // session-only (not persisted, no new field on `Stroke`/`InkStroke`),
+  // cleared on tool switch, on any document-changing transaction (a
+  // selected stroke's own anchor can move/vanish exactly like an
+  // unselected one's already does -- simplest and safest is to just drop
+  // the selection rather than try to keep a remapped subset coherent),
+  // and whenever a new selection gesture starts (replacing, not adding to,
+  // whatever was selected before -- no multi-select requested).
+  const selectedIndicesRef = useRef<Set<number>>(new Set());
+  // The CURRENT in-progress rect/lasso gesture, or null outside one -- see
+  // `SelectionGesture`'s own comment for why this is plain canvas-space
+  // coordinates rather than anything anchored.
+  const selectionGestureRef = useRef<SelectionGesture | null>(null);
   // Holds the ONE anchor resolved for "pin" mode's current gesture --
   // populated on the first `capturePoint` call after `handlePointerDown`
   // resets it to null, then reused (not re-resolved) by every later point
@@ -465,7 +501,16 @@ export function DrawLayer({
       // TWO_FINGER_GRACE_MS's own comment). Outside that window, this is
       // a real, ongoing single-finger stroke -- commit it normally, same
       // as lifting that finger on its own would.
-      if (drawingRef.current && event.timeStamp - gestureStartTimeRef.current < TWO_FINGER_GRACE_MS) {
+      if (selectionGestureRef.current) {
+        // A second finger joining mid-selection-gesture: there's nothing
+        // "committed" about an in-progress rect/lasso shape to preserve
+        // the way an ink stroke's own grace-period logic needs to --
+        // simplest and safest is to just cancel it outright and let the
+        // two fingers pan, same as the existing panned-while-drawing case
+        // below does for ink.
+        selectionGestureRef.current = null;
+        redrawAll(getScrollTop());
+      } else if (drawingRef.current && event.timeStamp - gestureStartTimeRef.current < TWO_FINGER_GRACE_MS) {
         discardDrawing();
       } else {
         stopDrawing();
@@ -691,6 +736,96 @@ export function DrawLayer({
     return result;
   }
 
+  // Whole-stroke hit-test predicate for a given selection gesture -- a
+  // lasso with fewer than 3 points (a tap, or a very short drag) has no
+  // meaningful enclosed region, so it selects nothing, same as a
+  // zero-area rect naturally selects nothing via plain containment.
+  function selectionGestureContainsPoint(gesture: SelectionGesture, point: CanvasPoint): boolean {
+    if (gesture.kind === "rect") return pointInRect(point, rectFromCorners(gesture.start, gesture.current));
+    if (gesture.path.length < 3) return false;
+    return pointInPolygon(point, gesture.path);
+  }
+
+  // Positions (or hides) the floating "Delete strokes" button imperatively,
+  // via a plain ref -- not React state, since this is recomputed on every
+  // `redrawAll` call (scroll/transaction/resize) while a selection exists,
+  // and routing that through `useState` would re-render this whole
+  // component on every scroll tick for as long as a selection happens to
+  // be active. `box`/`canvasRect` are both in the same coordinate systems
+  // `drawSelectionOverlay` already has on hand. `translate(-50%, -100%)`
+  // (draw-layer.css) does the actual "centered, just above the box"
+  // placement -- this only ever sets the one anchor point.
+  function updateSelectionActionsPosition(box: SelectionRect | null, canvasRect: DOMRect | null) {
+    const el = selectionActionsRef.current;
+    if (!el) return;
+    if (!box || !canvasRect) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "flex";
+    el.style.left = `${canvasRect.left + (box.left + box.right) / 2}px`;
+    el.style.top = `${Math.max(8, canvasRect.top + box.top - 8)}px`;
+  }
+
+  // Draws a dashed box around the union of every currently-selected
+  // stroke's own resolved bounding box, directly onto the VISIBLE canvas
+  // (never the committed/offscreen one -- this is selection UI chrome, not
+  // ink, so it must never be "baked in" the way a completed stroke is).
+  // Called from `redrawAll` unconditionally, after the committed-canvas
+  // blit, so the box tracks scroll/reflow on the exact same cadence as the
+  // strokes it surrounds. A no-op (and hides the floating action button)
+  // when nothing is selected.
+  function drawSelectionOverlay(scrollTop: number) {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx || selectedIndicesRef.current.size === 0) {
+      updateSelectionActionsPosition(null, null);
+      return;
+    }
+    const canvasRect = canvas.getBoundingClientRect();
+    let box: SelectionRect | null = null;
+    for (const index of selectedIndicesRef.current) {
+      const stroke = strokesRef.current[index];
+      if (!stroke) continue;
+      const strokeBox = boundingBoxOfPoints(toCanvasPoints(stroke.points, scrollTop, canvasRect));
+      if (!strokeBox) continue;
+      box = box ? unionRects(box, strokeBox) : strokeBox;
+    }
+    if (!box) {
+      updateSelectionActionsPosition(null, null);
+      return;
+    }
+    ctx.save();
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+    ctx.restore();
+    updateSelectionActionsPosition(box, canvasRect);
+  }
+
+  // The in-progress rect/lasso outline itself -- stroked directly on the
+  // visible canvas on every move (same `#2563EB` dashed look Pen.dc.html's
+  // own selection UI uses), and discarded the instant the gesture ends
+  // regardless of outcome, so (unlike a completed ink stroke) it never
+  // needs folding into the committed baseline.
+  function strokeInProgressSelectionShape(ctx: CanvasRenderingContext2D, gesture: SelectionGesture) {
+    ctx.save();
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    if (gesture.kind === "rect") {
+      const box = rectFromCorners(gesture.start, gesture.current);
+      ctx.strokeRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+    } else if (gesture.path.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(gesture.path[0]!.x, gesture.path[0]!.y);
+      for (let i = 1; i < gesture.path.length; i++) ctx.lineTo(gesture.path[i]!.x, gesture.path[i]!.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // Lazily created rather than up front: the resize effect below is what
   // actually sizes it (same dimensions/dpr-scale as the visible canvas,
   // kept in lockstep every time either resizes), so there's nothing useful
@@ -812,6 +947,13 @@ export function DrawLayer({
       committedCtx.globalAlpha = 1;
     }
     blitCommittedToVisible();
+    // UX_PLAN.md Phase 11 -- redrawn on this exact cadence (scroll/
+    // transaction/resize/commit, same as everything else above) so a
+    // persisted selection's own dashed box tracks reflow/scroll
+    // identically to the strokes it surrounds. Selection UI only, so it's
+    // drawn directly on the visible canvas, never folded into the
+    // committed baseline above.
+    drawSelectionOverlay(scrollTop);
   }
 
   // Folds JUST the one newly-completed stroke into the committed canvas's
@@ -1155,6 +1297,12 @@ export function DrawLayer({
       // colliding with the ink node's own always-at-the-end insertion
       // point).
       if (tr.getMeta(INK_SYNC_META)) return;
+      // UX_PLAN.md Phase 11: any real document-changing transaction drops
+      // the current selection outright -- a selected stroke's own indices
+      // (and its anchor position, handled below) can both shift/vanish the
+      // same way an unselected stroke's already does; simplest and safest
+      // is to not try to keep a remapped SUBSET of indices coherent.
+      selectedIndicesRef.current = new Set();
       let changed = false;
       for (const stroke of strokesRef.current) {
         for (let i = stroke.points.length - 1; i >= 0; i--) {
@@ -1251,6 +1399,8 @@ export function DrawLayer({
     // chunk this instance represents now).
     const handleChunkTransaction = (chunkId: string, tr: Transaction) => {
       if (tr.getMeta(INK_SYNC_META) || tr.getMeta(CONTENT_REPLACE_META)) return;
+      // Same reasoning as the single-instance handler's own identical line.
+      selectedIndicesRef.current = new Set();
       let changed = false;
       for (const stroke of strokesRef.current) {
         for (let i = stroke.points.length - 1; i >= 0; i--) {
@@ -1302,8 +1452,10 @@ export function DrawLayer({
     // destroying whatever had actually been drawn AND corrupting the
     // grace-period elapsed-time calculation (resetting it to "just now"),
     // which then incorrectly DISCARDED the real stroke entirely instead of
-    // committing it.
-    if (isPanningRef.current || drawingRef.current) return;
+    // committing it. A third reason, added for UX_PLAN.md Phase 11: a
+    // selection gesture already in progress -- same mutual-exclusion
+    // principle as the other two, just for the newest gesture mode.
+    if (isPanningRef.current || drawingRef.current || selectionGestureRef.current) return;
 
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -1316,6 +1468,24 @@ export function DrawLayer({
       // it mid-stroke); the drawing gesture itself works fine without it,
       // so this shouldn't abort the rest of handlePointerDown.
     }
+
+    // UX_PLAN.md Phase 11: a selection tool is active -- start capturing a
+    // rect/lasso shape instead of ink, and return before any of the normal
+    // ink-gesture setup below runs. A brand-new gesture REPLACES whatever
+    // was selected before (not additive multi-select, which wasn't asked
+    // for) -- the standard "draw a new box/lasso to reselect" convention.
+    if (selectionToolRef.current !== "none") {
+      if (selectedIndicesRef.current.size > 0) selectedIndicesRef.current.clear();
+      const canvasRect = canvasRef.current?.getBoundingClientRect();
+      const point: CanvasPoint = canvasRect
+        ? { x: event.clientX - canvasRect.left, y: event.clientY - canvasRect.top }
+        : { x: event.clientX, y: event.clientY };
+      selectionGestureRef.current =
+        selectionToolRef.current === "rect" ? { kind: "rect", start: point, current: point } : { kind: "lasso", path: [point] };
+      redrawAll(getScrollTop());
+      return;
+    }
+
     drawingRef.current = true;
     // Fresh anchor for this new gesture -- "pin" mode's capturePoint only
     // resolves a new one when this is null, so every later point of THIS
@@ -1377,6 +1547,28 @@ export function DrawLayer({
     // Panning (2+ fingers, driven by handleTouchMove's own TouchEvent-based
     // tracking) takes over entirely -- skip drawing until every finger lifts.
     if (isPanningRef.current) return;
+
+    // UX_PLAN.md Phase 11: accumulate this move into the in-progress
+    // selection shape and re-stroke it -- no pen-engine involvement at all
+    // (no throttling, no pressure, no outline math), since a selection
+    // shape is plain canvas-space geometry discarded on pointer-up
+    // regardless of outcome, not ink that needs any of that.
+    const selectionGesture = selectionGestureRef.current;
+    if (selectionGesture) {
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return;
+      const canvasRect = canvas.getBoundingClientRect();
+      const point: CanvasPoint = { x: event.clientX - canvasRect.left, y: event.clientY - canvasRect.top };
+      if (selectionGesture.kind === "rect") selectionGesture.current = point;
+      else selectionGesture.path.push(point);
+      // Re-blits the committed baseline (erasing the PREVIOUS frame's
+      // in-progress outline, same reason ink's own live preview does
+      // this) before stroking the shape's current extent on top.
+      blitCommittedToVisible();
+      strokeInProgressSelectionShape(ctx, selectionGesture);
+      return;
+    }
 
     if (!drawingRef.current) return;
     // Sample-rate throttle -- see shouldSamplePenGesture's own doc comment
@@ -1514,8 +1706,76 @@ export function DrawLayer({
     // is handleTouchEnd's own job, driven by TouchEvent.touches, not this
     // pointer-based handler.
     if (isPanningRef.current) return;
+    if (selectionGestureRef.current) {
+      finishSelectionGesture();
+      return;
+    }
     stopDrawing();
   }
+
+  // UX_PLAN.md Phase 11: runs the hit-test (whole-stroke granularity --
+  // a stroke is selected if ANY of its resolved points falls inside the
+  // gesture's own shape) against every CURRENTLY mounted/resolvable
+  // stroke and populates `selectedIndicesRef` with the result, replacing
+  // whatever was there before (already cleared at gesture-start, but
+  // re-asserted here as the authoritative final value). On the virtualized
+  // path this naturally only ever touches whatever's currently painted on
+  // screen -- `toCanvasPoints` already skips a point whose chunk isn't
+  // mounted, so an unmounted chunk's strokes simply can't be hit here, no
+  // new cross-chunk concept needed.
+  function finishSelectionGesture() {
+    const gesture = selectionGestureRef.current;
+    selectionGestureRef.current = null;
+    const canvas = canvasRef.current;
+    if (!gesture || !canvas) {
+      redrawAll(getScrollTop());
+      return;
+    }
+    const scrollTop = getScrollTop();
+    const canvasRect = canvas.getBoundingClientRect();
+    const next = new Set<number>();
+    strokesRef.current.forEach((stroke, index) => {
+      const points = toCanvasPoints(stroke.points, scrollTop, canvasRect);
+      if (points.some((p) => selectionGestureContainsPoint(gesture, p))) next.add(index);
+    });
+    selectedIndicesRef.current = next;
+    redrawAll(scrollTop);
+  }
+
+  // The one action this phase builds for a selection -- removes every
+  // selected stroke outright and resyncs persistence, the exact same
+  // delete-and-resync shape `clear()` below already has, just narrowed to
+  // a subset of indices instead of every stroke.
+  function deleteSelected() {
+    if (selectedIndicesRef.current.size === 0) return;
+    const touchedChunkIds = new Set<string>();
+    const hadSingle = !!editorRef.current;
+    strokesRef.current = strokesRef.current.filter((stroke, index) => {
+      if (!selectedIndicesRef.current.has(index)) return true;
+      for (const point of stroke.points) {
+        if (point.kind === "pm-chunk" || point.kind === "pm-chunk-rigid") touchedChunkIds.add(point.chunkId);
+      }
+      return false;
+    });
+    selectedIndicesRef.current = new Set();
+    redrawAll(getScrollTop());
+    if (hadSingle) syncInkSingle();
+    for (const chunkId of touchedChunkIds) syncInkForChunk(chunkId);
+  }
+
+  // Clears the selection (and cancels any in-progress gesture) whenever
+  // the active selection tool itself changes -- "switching away from the
+  // active selection tool" per UX_PLAN.md Phase 11. Covers rect<->lasso
+  // and either<->none transitions identically, since any change means the
+  // PREVIOUS tool is no longer the active one.
+  useEffect(() => {
+    selectionGestureRef.current = null;
+    if (selectedIndicesRef.current.size > 0) {
+      selectedIndicesRef.current = new Set();
+      redrawAll(getScrollTop());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionTool]);
 
   function clear() {
     // Captured before clearing strokesRef -- these are exactly the chunks
@@ -1530,6 +1790,7 @@ export function DrawLayer({
     );
     const hadSingle = !!editorRef.current;
     strokesRef.current = [];
+    selectedIndicesRef.current = new Set();
     // Clears both the committed and visible canvases (0 strokes to redraw),
     // rather than a direct clearRect on just the visible one -- the
     // committed canvas needs to reflect "nothing drawn" too, or the next
@@ -1559,6 +1820,18 @@ export function DrawLayer({
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
       />
+      {/* UX_PLAN.md Phase 11's one real action on a selection -- "Delete
+          strokes" only (the design's own recognition-gated menu items stay
+          withheld, not shown-then-disabled, per that phase's own scope
+          note). Positioned/shown imperatively by updateSelectionActionsPosition
+          (via redrawAll's drawSelectionOverlay call) rather than React
+          state -- see that function's own comment for why. Starts hidden;
+          `display: none` here is only the pre-first-selection default. */}
+      <div ref={selectionActionsRef} className="draw-selection-actions" style={{ display: "none" }}>
+        <button type="button" className="draw-selection-delete" onClick={deleteSelected}>
+          🗑 Delete strokes
+        </button>
+      </div>
     </div>
   );
 }

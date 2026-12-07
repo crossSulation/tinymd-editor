@@ -11,7 +11,7 @@ import { useKeyboardInset } from "./useKeyboardInset";
 import { TEXT_COLORS, isTextColorActive } from "./textColor";
 import { applyCodeWrapToAll } from "./codeBlockWrap";
 import { CELL_COLORS, toggleHeaderColumn, setCellColor, fillColumnColor } from "./tableCosmetics";
-import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode } from "./drawTypes";
+import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode, type SelectionTool } from "./drawTypes";
 
 // Best-guess group-panel height for the very first open, before any real
 // keyboard height has been observed on this device (e.g. the editor was
@@ -121,6 +121,14 @@ export interface ToolbarProps {
   anchorMode: DrawAnchorMode;
   onAnchorModeChange: (mode: DrawAnchorMode) => void;
   /**
+   * UX_PLAN.md Phase 11 -- which of the Rectangle/Lasso selection tools (if
+   * either) is toggled on, an axis orthogonal to `anchorMode`/`penStyle`
+   * above (see `SelectionTool`'s own doc comment, drawTypes.ts). Only
+   * rendered/relevant in Draw mode, same as `anchorMode`.
+   */
+  selectionTool: SelectionTool;
+  onSelectionToolChange: (tool: SelectionTool) => void;
+  /**
    * True only during either path's own brief startup window (see `editor`'s
    * own doc comment above) -- clamps the computed mode to "text" for that
    * window instead of letting it default to "draw" the way idle/blurred
@@ -197,16 +205,29 @@ function ToolbarItemButton({
   state,
   view,
   onApplied,
+  variant = "compact",
 }: {
   item: ToolbarItem;
   state: EditorState;
   view: EditorView;
   onApplied: () => void;
+  /**
+   * "compact" (the default, used everywhere outside a group panel -- the
+   * default row, the media-selection row, the pinned Undo/Paging/
+   * hide-keyboard buttons) is the original icon-only button, unreadable
+   * without a tooltip/aria-label that touch can't surface at all. "card"
+   * (group panels only, requested directly) adds a visible caption below
+   * the same icon/swatch, so every command in a panel is actually readable
+   * on screen rather than relying on `title`/`aria-label` alone -- touch
+   * has no hover-revealed tooltip to discover those through.
+   */
+  variant?: "compact" | "card";
 }) {
+  const icon = item.swatchColor ? <span className="toolbar-swatch" style={{ background: item.swatchColor }} /> : item.label;
   return (
     <button
       type="button"
-      className="toolbar-button"
+      className={variant === "card" ? "toolbar-item-card" : "toolbar-button"}
       title={item.title}
       aria-label={item.title}
       data-active={item.isActive?.(state) || undefined}
@@ -217,7 +238,14 @@ function ToolbarItemButton({
         onApplied();
       }}
     >
-      {item.swatchColor ? <span className="toolbar-swatch" style={{ background: item.swatchColor }} /> : item.label}
+      {variant === "card" ? (
+        <>
+          <span className="toolbar-item-card-icon">{icon}</span>
+          <span className="toolbar-item-card-label">{item.title}</span>
+        </>
+      ) : (
+        icon
+      )}
     </button>
   );
 }
@@ -253,6 +281,8 @@ export function Toolbar({
   onPenStyleChange,
   anchorMode,
   onAnchorModeChange,
+  selectionTool,
+  onSelectionToolChange,
   drawDisabled,
   pagingMode,
   onPagingModeChange,
@@ -428,6 +458,35 @@ export function Toolbar({
         onClick={() => onAnchorModeChange("sketch")}
       >
         ☁
+      </button>
+      <span className="mode-header-separator" aria-hidden="true" />
+      {/* UX_PLAN.md Phase 11 -- Rectangle/Lasso selection, an axis
+          orthogonal to Pin/Sketch above (what a NEW stroke does, not how
+          it anchors). Unlike Pin/Sketch (always exactly one of two active),
+          tapping an already-active tool here deselects it back to "none"
+          (normal inking, the default) -- a third state that toggle pattern
+          doesn't need. */}
+      <button
+        type="button"
+        className="mode-header-button"
+        title="Rectangle select"
+        aria-label="Rectangle select"
+        aria-pressed={selectionTool === "rect"}
+        data-active={selectionTool === "rect" || undefined}
+        onClick={() => onSelectionToolChange(selectionTool === "rect" ? "none" : "rect")}
+      >
+        ▭
+      </button>
+      <button
+        type="button"
+        className="mode-header-button"
+        title="Lasso select"
+        aria-label="Lasso select"
+        aria-pressed={selectionTool === "lasso"}
+        data-active={selectionTool === "lasso" || undefined}
+        onClick={() => onSelectionToolChange(selectionTool === "lasso" ? "none" : "lasso")}
+      >
+        ➰
       </button>
       <span className="mode-header-separator" aria-hidden="true" />
       <button
@@ -744,7 +803,7 @@ export function Toolbar({
                 <span className="toolbar-group-row-label">{row.label}</span>
                 <div className="toolbar-group-row-items">
                   {row.items.map((item) => (
-                    <ToolbarItemButton key={item.title} item={item} state={state} view={view} onApplied={closeGroup} />
+                    <ToolbarItemButton key={item.title} item={item} state={state} view={view} onApplied={closeGroup} variant="card" />
                   ))}
                 </div>
               </div>

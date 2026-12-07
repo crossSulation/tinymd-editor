@@ -45,6 +45,19 @@ export type EditorMode = "text" | "draw";
 // this change.
 export type DrawAnchorMode = "pin" | "sketch";
 
+// UX_PLAN.md Phase 11 -- which gesture mode the draw row's Rectangle/Lasso
+// toggle pair has selected, an axis orthogonal to both `PenStyle` (how a
+// drawn stroke LOOKS) and `DrawAnchorMode` (how a NEW ink stroke anchors):
+// this one governs what the NEXT pointer gesture on DrawLayer.tsx's canvas
+// DOES -- select existing strokes, vs. draw a new one. "none" (the
+// default) is normal inking; "rect"/"lasso" each capture a selection
+// shape instead, used to select whole strokes for "Delete strokes" (the
+// only action built here -- see UX_PLAN.md Phase 11 for why move/resize/
+// recognition stay out of scope). Mirrors `DrawAnchorMode`'s own
+// plain-string-union shape rather than folding into `PenStyle`, since
+// picking a selection tool doesn't change how ink itself is drawn.
+export type SelectionTool = "none" | "rect" | "lasso";
+
 export interface PenStyle {
   id: string;
   label: string;

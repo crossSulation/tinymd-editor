@@ -45,3 +45,44 @@
 .draw-layer[data-active="true"] {
   z-index: 30;
 }
+
+/* UX_PLAN.md Phase 11 -- rectangle/lasso selection's floating "Delete
+   strokes" action. Positioned imperatively (DrawLayer.tsx's
+   updateSelectionActionsPosition) just above the selected strokes' own
+   union bounding box -- tracked via a plain ref/direct style write rather
+   than React state, since this is recomputed on every redrawAll
+   (scroll/transaction/resize) for as long as a selection happens to be
+   active, and routing that through useState would re-render the whole
+   component on every scroll tick in that state. `translate(-50%, -100%)`
+   does the actual "centered, just above the anchor point" placement, so
+   DrawLayer.tsx only ever has to set a single left/top anchor. Opts back
+   into pointer-events despite `.draw-layer`'s own `pointer-events: none`
+   default -- same "parent none, this child auto" pattern
+   `.draw-layer-canvas` above already uses. */
+.draw-selection-actions {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+  display: none;
+}
+
+.draw-selection-delete {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  padding: 0 1rem;
+  border: 1px solid #dde0e5;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #b42318;
+  font: inherit;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+  cursor: pointer;
+}
+
+.draw-selection-delete:active {
+  background: rgba(180, 35, 24, 0.08);
+}
