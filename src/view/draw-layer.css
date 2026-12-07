@@ -92,6 +92,64 @@
   overflow: visible;
   pointer-events: none;
   z-index: 1;
+  /* Requested directly, after a real, user-reported "drawing feels less
+     fluent than it did with the old WebGL-composited canvas" regression --
+     a SEPARATE concern from the scroll-shake bug this whole SVG redesign
+     already fixed (see this file's own earlier comment and
+     DrawLayer.tsx's top-of-file one). The ACTIVE, in-progress stroke's own
+     canvas repaints on literally every pointermove; without an isolation
+     hint, the browser has no reason to treat this sibling SVG layer's own
+     render tree as independent of that, and can end up re-walking/
+     re-compositing ITS content (even though it hasn't actually changed)
+     on every one of those frequent canvas repaints -- something the OLD
+     architecture never paid for, since everything (committed strokes +
+     the live preview) used to be ONE single canvas, not two separate
+     siblings needing independently-managed compositing. `contain: paint`
+     tells the browser this element's own rendering neither affects, nor
+     is affected by, anything outside its own box, letting it skip that
+     cross-invalidation. Chosen over the more common `will-change:
+     transform` (the classic "force a dedicated GPU compositing layer"
+     hack) specifically because this element's own box now spans the full
+     scrollable content's extent (`ensureInkSvgLayer`, DrawLayer.tsx) --
+     for a long document, that's a correspondingly large backing texture
+     to allocate, a real memory cost `will-change` would add that
+     `contain: paint` does not. Its own clipping side effect (acts like
+     `overflow: hidden` for anything that would otherwise escape this box)
+     is harmless here precisely BECAUSE the box is already sized to
+     contain every stroke by design, not an incidental side effect being
+     relied on.
+
+     **A suspected regression while verifying this turned out to be a
+     false alarm, confirmed by direct investigation rather than left
+     ambiguous**: adding this rule appeared to break transaction-triggered
+     repositioning (editing above a pin-anchored stroke no longer moved
+     it) -- but REMOVING the rule again did NOT fix it either, which ruled
+     out `contain: paint` as the cause outright. Root-caused instead to an
+     unrelated, deliberate app-level change made around the same time:
+     `Editor.tsx`'s own default `anchorMode` had been switched from
+     `"pin"` to `"sketch"` -- and a sketch-anchored stroke is SUPPOSED to
+     stay fixed in scroll-space regardless of document edits (see
+     `DrawAnchorMode`'s own doc comment, drawTypes.ts); the regression
+     test itself was simply drawing a sketch-mode stroke now and
+     expecting pin-mode behavior from it, stale relative to the app's own
+     new default. Confirmed directly via temporary remap-tracing
+     instrumentation: the "stuck" stroke's own point carried no `pos`
+     field at all (a sketch/scroll point, not a pm-rigid one), so
+     `handleTransaction`'s own remap loop correctly skipped it, exactly as
+     designed. Forcing Pin mode explicitly before drawing (both with and
+     without this rule) reproduces the correct, expected remap in both
+     cases identically -- confirming `contain: paint` itself has no effect
+     on remapping correctness one way or the other. **Still unverified**:
+     this app's own CDP test harness runs headless Chrome with GPU
+     compositing disabled (`--disable-gpu`), which masks exactly the class
+     of effect this rule targets -- a direct before/after frame-timing
+     measurement (rapid synthetic drawing, up to 81 pre-existing committed
+     strokes) found no measurable difference either way (16.67ms frames
+     throughout), because GPU compositing layers aren't really active in
+     that environment to begin with. Confirm the actual PERFORMANCE
+     benefit on a real device; if it's not enough, `will-change: transform`
+     is the stronger (but memory-costlier) next thing to try. */
+  contain: paint;
 }
 
 /* UX_PLAN.md Phase 11 -- rectangle/lasso selection's floating "Delete
