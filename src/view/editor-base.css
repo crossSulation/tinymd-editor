@@ -66,6 +66,26 @@
 .editor-mount .ProseMirror {
   outline: none;
   min-height: 60vh;
+  /* `min-height` alone stops helping the instant real content already
+     exceeds 60vh -- clickPastEnd.ts's "tap past the end to keep writing"
+     gesture only works within .ProseMirror's own rendered box (its
+     mousedown handler never even receives an event for a tap that lands
+     outside it), so a document long enough to fill the viewport had ZERO
+     guaranteed tappable gap below its true last element. Confirmed
+     directly as a real, reproducible bug via CDP: once a document's last
+     block was a tall code block filling the visible area, a tap aimed
+     "just past it" landed outside .ProseMirror's box entirely (the
+     mousedown handler never fired), silently blurring whatever had focus
+     with no new selection -- which Toolbar.tsx's own mode-derivation logic
+     (the falling edge of `textEditingActive`) then read as "the user just
+     stopped editing text," flipping straight into Draw mode. A FIXED,
+     unconditional `padding-bottom` (unlike `min-height`, this keeps adding
+     real space regardless of how tall the actual content already is) gives
+     click-past-end a real, reachable landing zone below ANY last element,
+     short or tall -- the same guarantee `min-height: 60vh` was already
+     providing for short documents, just no longer vanishing once content
+     grows past it. */
+  padding-bottom: 8rem;
 }
 
 /* Thin wrapper around the virtualized scroller -- kept even though it now
@@ -165,6 +185,22 @@
    there -- confirmed directly as a real, reachable bug, not a cosmetic one. */
 .editor-mount-virtualized .milkdown-chunk-root[data-is-last-chunk="true"] .ProseMirror {
   min-height: 60vh;
+  /* Same unconditional floor as the single-instance path's own
+     `.editor-mount .ProseMirror` rule above, and for the identical reason:
+     `min-height` stops helping the instant this chunk's real content
+     (e.g. ending in a tall code block) already exceeds it, leaving no
+     reachable tappable gap below the document's true last element for
+     clickPastEnd.ts's mousedown handler to catch at all. Deliberately NOT
+     added to the `data-has-multiple-pages` rule below -- that one
+     intentionally sizes EVERY chunk (not just the last) to exactly one
+     screen's worth for the page-turn effect, and adding extra height there
+     would grow every page past that deliberate size; this rule's own
+     `padding-bottom` still applies underneath it regardless (CSS only
+     overrides properties a later, higher-priority rule actually declares,
+     and the multi-page rule only ever sets `min-height`), so the true
+     last chunk keeps its safety margin in both single- and multi-page
+     layouts. */
+  padding-bottom: 8rem;
 }
 
 /* "Page"-sized chunks: only while there's actually more than one page to
