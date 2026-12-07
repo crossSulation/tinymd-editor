@@ -167,8 +167,18 @@
 /* Block-LaTeX equation numbering -- see latexPreview.ts for why this is
    pure CSS rather than computed in JS. Reset once per Milkdown root (each
    virtualized chunk is its own root, so each numbers its own equations
-   independently -- see that file's comment on why). */
+   independently -- see that file's comment on why). Also the containing
+   block for DrawLayer.tsx's `.ink-svg-layer` (draw-layer.css) -- the
+   single-instance path's committed-ink SVG is injected as a plain DOM
+   child of THIS element (confirmed directly: `.milkdown` is Milkdown's own
+   wrapper, already holding `.ProseMirror`/`.milkdown-drop-indicator`/
+   `.floating-toolbar-root`/`.slash-menu-root` as siblings, so one more
+   sibling is the same established pattern, not a new one), so it needs
+   `position: relative` for that child's `position: absolute` to anchor
+   against THIS element's own scrollable content box rather than some
+   further, non-scrolling ancestor. */
 .milkdown {
+  position: relative;
   counter-reset: latex-eq;
 }
 

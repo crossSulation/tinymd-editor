@@ -46,6 +46,54 @@
   z-index: 30;
 }
 
+/* Committed/persisted ink's own layer -- a REAL DOM element injected
+   directly into the scrollable container itself (`.milkdown` for the
+   single-instance path, `.editor-mount-virtualized` for the virtualized
+   one -- both already `position: relative`), NOT a child of `.draw-layer`
+   above (which stays a fixed overlay on top of the viewport, now used only
+   for the currently-in-progress stroke and the selection gesture/box --
+   see DrawLayer.tsx's own top comment for the full design and why this
+   fixes a real "ink shakes while scrolling" bug). Living INSIDE the same
+   element that scrolls means the browser's own native scroll moves every
+   committed stroke in perfect lockstep with the text it's anchored to,
+   with zero JS involved in the common case of a pure scroll -- JS only
+   ever touches a stroke's own `<path>` again when a real document edit
+   changes its resolved position. `width`/`height` are NOT 0 here --
+   `ensureInkSvgLayer` (DrawLayer.tsx) sets them explicitly, in JS, to
+   match the real CONTENT's own natural extent (`measureContentExtent`,
+   NOT the scroller's own `scrollWidth`/`scrollHeight` -- confirmed
+   directly that those are inflated to the viewport's own size for any
+   document shorter than it, making an earlier version of this fix
+   measurably TALLER than the actual text): a real, user-reported/
+   confirmed bug traced an earlier `width: 0; height: 0; overflow: visible`
+   version of this rule to a genuine SVG-specific rendering gap -- unlike
+   a plain HTML block element (where overflowing content reliably paints
+   past a zero-sized box), a browser's own "does this element have
+   anything to paint" check for an `<svg>` can short-circuit on the
+   element's OWN empty layout box before ever consulting `overflow:
+   visible`, silently making every child `<path>` invisible regardless of
+   its own position. `overflow: visible` is kept anyway as a harmless
+   safety margin (e.g. a point computed right at the measured edge), now
+   that it's no longer the ONLY thing standing between ink and
+   invisibility. `z-index: 1` keeps it painting above the
+   virtualized path's own chunk roots regardless of mount/recycle order
+   (those default to `z-index: auto`, which paints in DOM order -- a newly
+   mounted chunk appended later would otherwise paint OVER ink drawn under
+   an earlier one); the single-instance path doesn't strictly need this
+   (its siblings are created once, never reordered) but gets the same
+   treatment for one consistent rule covering both paths. `pointer-events:
+   none` throughout -- selection/hit-testing is still done via the
+   existing canvas+JS math (`DrawLayer.tsx`'s `toCanvasPoints`), not native
+   SVG event handling. */
+.ink-svg-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 1;
+}
+
 /* UX_PLAN.md Phase 11 -- rectangle/lasso selection's floating "Delete
    strokes" action. Positioned imperatively (DrawLayer.tsx's
    updateSelectionActionsPosition) just above the selected strokes' own

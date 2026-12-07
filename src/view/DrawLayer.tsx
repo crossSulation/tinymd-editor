@@ -11,11 +11,9 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { readInkData, writeInkData, INK_SYNC_META, type InkData, type InkStroke } from "./inkPersistence";
 import { CONTENT_REPLACE_META } from "./dirtyPlugin";
 import type { PenStyle, DrawAnchorMode, SelectionTool } from "./drawTypes";
-import { createWebglStrokeRenderer, hexToRgb, type WebglStrokeRenderer } from "./webglStrokeRenderer";
 import { rectFromCorners, unionRects, boundingBoxOfPoints, pointInRect, pointInPolygon, type CanvasPoint, type SelectionRect } from "./inkSelection";
 import {
-  strokeOutlineToPath2D,
-  computeStrokeOutline,
+  strokeOutlineToSvgPathData,
   buildLivePreviewLine,
   beginPenGesture,
   shouldSamplePenGesture,
@@ -23,6 +21,8 @@ import {
   getPenGestureLivePoints,
   resetPenGesture,
 } from "./freehandStroke";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 export interface DrawLayerProps {
   /** Whether draw mode is active -- owned by Editor.tsx (the mode-switch control lives in Toolbar.tsx), not this component itself. */
@@ -223,6 +223,17 @@ interface Stroke {
    * selection that would leave this array's indices misaligned.
    */
   pressures?: number[];
+  /**
+   * The live `<path>` element rendering this stroke in the committed-ink
+   * SVG layer (see this file's own top comment) -- a pure runtime
+   * rendering handle, never part of the persisted `InkStroke` format and
+   * never read back from storage; rehydration always starts a stroke with
+   * this unset, and `renderStrokeToSvg` creates it on first render.
+   * `undefined` also means "not currently paintable" (e.g. a pm-chunk
+   * stroke whose chunk isn't mounted right now) between renders, same
+   * graceful-skip semantics `resolveClientPoint` already has per point.
+   */
+  svgPath?: SVGPathElement;
 }
 
 /** The one shared anchor resolved for a "pin"-mode gesture -- see `resolveRigidAnchor`. */
@@ -371,34 +382,79 @@ export function DrawLayer({
   // scroll gesture outright -- so `coordsAtPos` would deterministically
   // return the IDENTICAL result for the same already-captured point no
   // matter how many times it's re-queried within one gesture.
-  // The "baseline" layer: every COMPLETED stroke, pre-rendered, kept in
-  // sync with strokesRef by redrawAll (see its own comment). An offscreen
-  // canvas (never attached to the DOM) rather than the ImageData this used
-  // to be: restoring an in-progress stroke's baseline on every pointermove
-  // used to be a `getImageData` + `putImageData` pair -- a CPU-side,
-  // full-canvas pixel-buffer copy, twice, at touch-move event rates.
-  // `drawImage` between two canvases is a GPU-backed blit instead, same
-  // visual result, far cheaper per move -- the standard "layered canvas"
-  // pattern for exactly this kind of interactive-drawing workload. (Also
-  // ruled out moving this logic to WASM for the same reason: Canvas 2D
-  // already dispatches to native, hardware-accelerated code regardless of
-  // the caller's language -- WASM has no direct Canvas/DOM binding of its
-  // own, so it would still have to call back into JS to touch this same
-  // context, adding a boundary crossing without bypassing anything.)
-  const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  // The committed canvas's own FILL technique (as opposed to the blit
-  // above, which stays plain `drawImage` regardless): WebGL when
-  // available (measured 9x-20x+ faster than Canvas2D for the actual
-  // outline-fill operation specifically -- see webglStrokeRenderer.ts's
-  // own top comment), falling back to Canvas2D's `ctx.fill(Path2D)`
-  // otherwise. `null` means "not yet decided" (ensureCommittedRenderer
-  // below hasn't run yet); the committed canvas ends up WebGL- or
-  // 2D-backed for the rest of this component's lifetime UNLESS the WebGL
-  // context is later lost, in which case ensureCommittedRenderer replaces
-  // the canvas element entirely and falls back to 2D (a canvas's own
-  // context type, once established via getContext(), can never change on
-  // that same element).
-  const committedRendererRef = useRef<{ kind: "webgl"; renderer: WebglStrokeRenderer } | { kind: "2d" } | null>(null);
+  // **Superseded**: a two-canvas (visible + offscreen "committed") raster
+  // compositing system used to live here -- every completed stroke was
+  // pre-rendered onto an offscreen canvas (WebGL-filled when available,
+  // measured 9x-20x+ faster than Canvas2D for the fill operation itself,
+  // falling back to `ctx.fill(Path2D)` otherwise) and blitted onto the
+  // visible canvas as the baseline an in-progress stroke's own live
+  // preview restored on every pointermove. That whole system existed to
+  // make FULL re-rasterization of every stroke affordable on every
+  // trigger that could move a stroke's on-screen position -- scroll,
+  // resize, a document edit -- since the committed canvas was a FIXED
+  // overlay on top of the viewport, with no concept of its own position
+  // on screen other than "redraw everything from `coordsAtPos`, right
+  // now." That architecture is what caused a real, user-reported "ink
+  // strokes shake/tremble a little while scrolling" bug: setting
+  // `scrollTop` dispatches the browser's own native `scroll` event on a
+  // SEPARATE task from the compositor's own per-frame scroll-position
+  // update, so a redraw triggered BY that event can only ever repaint
+  // AFTER the content has already visibly moved, landing the canvas's own
+  // repaint one frame (or more) behind on a real WebView -- confirmed via
+  // a temporary redraw-timing instrumentation that the redraw itself was
+  // never the bottleneck (~4-5ms even for several dense strokes), ruling
+  // out "too slow" and pointing squarely at this ordering gap instead. An
+  // initial fix drove the SAME raster-canvas redraw from a
+  // `requestAnimationFrame` poll of `scrollTop` instead of a `scroll`
+  // event listener (confirmed via CDP to track scroll with pixel-exact
+  // precision), but a JS-driven redraw loop -- however tightly
+  // synchronized to the compositor -- is still RACING the browser's own
+  // native scroll on every single frame, rather than eliminating the race
+  // entirely.
+  //
+  // This component now does the latter: every COMPLETED/persisted stroke
+  // renders as a real `<path>` element inside a `<svg class="ink-svg-layer">`
+  // injected directly into the ACTUAL scrollable container (`.milkdown`
+  // for the single-instance path, `.editor-mount-virtualized` for the
+  // virtualized one -- see `ensureInkSvgLayer`), at a SCROLL-SPACE
+  // coordinate (pixels from the top of that container's own scrollable
+  // content, not the viewport -- see `toScrollSpacePoints`). Since that
+  // SVG is a genuine DOM sibling of the real content, a PURE SCROLL needs
+  // ZERO JS at all to keep ink glued to its anchor -- the browser's own
+  // native scrolling moves it in the exact same paint operation it moves
+  // the surrounding text in, the same way it would move any other child
+  // of that same scrolling box. JS only touches a stroke's own `<path>`
+  // again when something could have changed its RESOLVED position for a
+  // reason scrolling alone never does: a document edit (`tr.mapping`
+  // remapping its anchor `pos`) or a resize/reflow (window resize,
+  // keyboard open/close, both of which can reflow text and so change
+  // `coordsAtPos`'s own result) -- both already-existing trigger points,
+  // just recomputing ONE stroke's `d` attribute now instead of
+  // re-rasterizing the entire committed canvas from scratch.
+  //
+  // The canvas this component still owns is used for exactly two things
+  // now, both genuinely ephemeral and viewport-relative by nature: the
+  // CURRENTLY-in-progress stroke's own live preview (still needs
+  // per-pixel-move updates regardless of architecture, and is gone the
+  // instant the gesture ends -- see `stopDrawing`), and the rect/lasso
+  // selection gesture/box (UX_PLAN.md Phase 11) -- a short-lived,
+  // active-editing-only UI affordance where the old scroll-redraw
+  // approach's worst case (a one-frame lag) was never the complaint this
+  // investigation was about. No WebGL involvement remains anywhere in
+  // this file -- `webglStrokeRenderer.ts` (kept, unused) existed
+  // specifically to make bulk re-rasterization of EVERY stroke fast
+  // enough for frequent full-canvas redraws, a problem this new
+  // architecture no longer has at all for the strokes that used to need it.
+  // The injected `<svg>` layer holding every completed stroke's own
+  // `<path>` -- see `ensureInkSvgLayer`. Lazily created (not up front) on
+  // first use, same reasoning the old committed canvas had: there's
+  // nothing useful to inject before the real scroller (`.milkdown`/
+  // `.editor-mount-virtualized`) exists. Re-validated (`.isConnected`) on
+  // every `ensureInkSvgLayer` call rather than trusted forever, purely as
+  // a defensive self-heal -- not expected to actually fire in practice,
+  // since neither known scroller element is ever destroyed/replaced
+  // during this component's own lifetime.
+  const svgRootRef = useRef<SVGSVGElement | null>(null);
   // Mirrors `editor`/`getChunkEditor` so the scroll/resize effects' own
   // long-lived (`[]`-deps) closures always see the CURRENT value -- those
   // effects intentionally don't re-attach on every prop change. Without
@@ -836,192 +892,271 @@ export function DrawLayer({
   // itself, not just the context -- callers must re-fetch the returned
   // `canvas` each time rather than caching it (the resize effect below
   // calls this fresh on every resize for exactly this reason).
-  function ensureCommittedRenderer(): { canvas: HTMLCanvasElement; kind: "webgl" | "2d" } {
-    const existing = committedRendererRef.current;
-    if (existing?.kind === "webgl" && !existing.renderer.isLost() && committedCanvasRef.current) {
-      return { canvas: committedCanvasRef.current, kind: "webgl" };
+  // Finds/creates the committed-ink SVG layer, injecting it directly into
+  // the real scroller as a plain DOM node (not JSX -- same "raw DOM
+  // injection into Milkdown-owned territory" precedent
+  // codeBlockEditButton.ts already established for a different element).
+  // Returns null if the scroller doesn't exist yet (either path's own
+  // brief startup window) -- callers treat that as "nothing paintable
+  // right now," same graceful-skip behavior every other per-point
+  // resolution in this file already has.
+  function ensureInkSvgLayer(): SVGSVGElement | null {
+    const scroller = getScroller();
+    if (!scroller) return null;
+    let svg = svgRootRef.current;
+    if (!svg?.isConnected) {
+      svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("class", "ink-svg-layer");
+      // Appended as the LAST child, not the first -- paint order follows
+      // DOM order for same-stacking-context siblings with no explicit
+      // z-index of their own, and ink is meant to visually sit ABOVE the
+      // real content it's drawn over (same as the old canvas overlay's
+      // own always-on-top look). draw-layer.css's own `z-index: 1` on
+      // this class additionally guards the virtualized path specifically,
+      // where a chunk root appended LATER (a fresh mount/recycle) would
+      // otherwise paint over an EARLIER-appended ink layer despite this
+      // append-order choice.
+      scroller.appendChild(svg);
+      svgRootRef.current = svg;
     }
-    if (existing?.kind === "2d" && committedCanvasRef.current) {
-      return { canvas: committedCanvasRef.current, kind: "2d" };
-    }
-    if (existing?.kind === "webgl") existing.renderer.dispose();
-    const canvas = document.createElement("canvas");
-    // Carries over whatever size the previous committed canvas had (a
-    // context-loss recovery mid-session, not the first-ever call) so this
-    // doesn't momentarily render at 0x0 before the next resize event --
-    // the resize effect is still what keeps this authoritative going
-    // forward.
-    if (committedCanvasRef.current) {
-      canvas.width = committedCanvasRef.current.width;
-      canvas.height = committedCanvasRef.current.height;
-    }
-    committedCanvasRef.current = canvas;
-    const webgl = createWebglStrokeRenderer(canvas);
-    if (webgl) {
-      committedRendererRef.current = { kind: "webgl", renderer: webgl };
-      return { canvas, kind: "webgl" };
-    }
-    committedRendererRef.current = { kind: "2d" };
-    return { canvas, kind: "2d" };
+    // Explicit, real `width`/`height` matching the REAL CONTENT's own
+    // natural extent -- NOT the `width: 0; height: 0; overflow: visible`
+    // approach this originally shipped with, which a real, user-reported/
+    // confirmed bug traced to a genuine SVG-specific rendering gap: unlike
+    // a plain HTML block element (where overflow content reliably paints
+    // past a zero-sized box), a browser's own "does this element have
+    // anything to paint" check for an `<svg>` can short-circuit on the
+    // element's OWN empty layout box before ever consulting its
+    // `overflow: visible` -- so every child `<path>` was silently
+    // invisible regardless of position, not merely clipped. Giving the
+    // SVG a real box matching its content removes the need to rely on
+    // that escape hatch at all (kept anyway, see the CSS rule, as a
+    // harmless safety margin for a point computed right at the edge).
+    //
+    // Deliberately NOT `scroller.scrollWidth`/`scrollHeight` (an earlier
+    // version of this fix used exactly that, and was ALSO confirmed
+    // wrong, by direct measurement, not assumed): `scrollHeight` is
+    // defined as `max(content height, client/viewport height)` -- for any
+    // document SHORTER than the available viewport (no scrolling needed
+    // yet, a completely ordinary case, not an edge case), that evaluates
+    // to the VIEWPORT'S own height, not the real content's, making the
+    // ink layer measurably TALLER than the actual text it's supposed to
+    // match. `measureContentExtent` instead measures the known REAL
+    // content elements directly (see its own comment for why that's a
+    // whitelist, not "every other child") and takes the furthest
+    // bottom/right edge among them -- the real content's own natural
+    // extent, independent of whatever the scroller's own box size happens
+    // to be, and correct in both directions: it never UNDER-reports for a
+    // genuinely-overflowing document (those elements' own edges already
+    // extend past the viewport in that case) and never OVER-reports for a
+    // short one.
+    const extent = measureContentExtent(scroller);
+    svg.style.width = `${extent.width}px`;
+    svg.style.height = `${extent.height}px`;
+    return svg;
   }
 
-  // Copies the committed (all-completed-strokes) canvas onto the visible
-  // one -- the GPU-backed `drawImage` blit that replaces the old
-  // `putImageData` restore. Both canvases share the same backing
-  // resolution AND the same `ctx.scale(dpr, dpr)` transform (see the resize
-  // effect below), so a naive `drawImage(committed, 0, 0)` through that
-  // transform would draw the source's ALREADY-device-pixel-sized bitmap
-  // scaled up by dpr a second time. Resetting to the identity transform for
-  // the blit draws it 1:1 in raw device-pixel space instead (exactly what's
-  // wanted, since the source bitmap IS already at device-pixel density),
-  // then `restore()` puts the dpr-scale transform back for whatever
-  // CSS-pixel-space stroking the caller does next.
-  function blitCommittedToVisible() {
+  // Measures the REAL content elements' own natural extent directly --
+  // deliberately a WHITELIST (`.ProseMirror` for the single-instance path,
+  // `.chunk-slot` for the virtualized one), not "every scroller child
+  // except this SVG itself" (an earlier version of this fix did exactly
+  // that, and was ALSO confirmed wrong, by direct measurement:
+  // `.editor-mount-virtualized` has its OWN non-content sibling besides
+  // chunk slots -- `virtualizedEditorController.ts`'s own `.chunked-spacer`,
+  // a `position: absolute` div with no content of its own, existing purely
+  // to give the scroller a real `scrollHeight` matching `VirtualLayout`'s
+  // own computed TOTAL (all-chunks, not just currently-mounted-ones)
+  // document height, for correct native-scrollbar behavior. Blacklisting
+  // "everything except my own element" picked that spacer right up as if
+  // it were real content, measurably inflating the ink layer's own height
+  // to the FULL virtual document's size rather than just what's actually
+  // mounted and paintable right now -- confirmed directly via a real
+  // reported mismatch (a single-chunk document's own `.milkdown-chunk-root`
+  // measuring ~1000px tall, while `.ink-svg-layer` measured over 50,000px).
+  // A whitelist of the elements actually known to hold real, paintable
+  // content sidesteps this category of bug entirely, rather than needing
+  // to keep blacklisting every new utility sibling discovered later.
+  //
+  // `.chunk-slot`, NOT `.milkdown-chunk-root`, for the virtualized case --
+  // a second real bug, found right after the whitelist above shipped and
+  // confirmed directly (the layer's own measured size collapsed to 0x0
+  // for a virtualized document): `.milkdown-chunk-root` is NOT a direct
+  // child of `.editor-mount-virtualized` at all (confirmed directly
+  // against `virtualizedEditorController.ts`'s own source) -- it's mounted
+  // INSIDE `.chunk-slot` (`chunkMount.ts`'s own `container` param), which
+  // is the actual `position: absolute; top: ${box.top}px` direct child
+  // VirtualLayout positions. A `:scope >` selector targeting
+  // `.milkdown-chunk-root` therefore matched NOTHING, and `offsetTop`/
+  // `offsetLeft` on `.milkdown-chunk-root` would have been wrong even
+  // without `:scope` -- they're relative to its OWN nearest positioned
+  // ancestor (`.chunk-slot` itself), not the scroller, silently dropping
+  // each slot's own vertical offset within the scroller from the
+  // calculation. Measuring `.chunk-slot` directly is both the element
+  // that's ACTUALLY a direct child and the one whose `offsetTop` already
+  // correctly reflects VirtualLayout's own position tracking (slot.style.top
+  // is set explicitly by the controller, not just measured). Accepted,
+  // bounded imprecision: a slot current `content-visibility: auto` is
+  // SKIPPING (off-screen, not near the viewport) can report its own
+  // `containIntrinsicSize` ESTIMATE rather than its true rendered height --
+  // the same approximate-until-re-measured tolerance `VirtualLayout`'s own
+  // height tracking already accepts elsewhere in this app, not something
+  // this measurement needs to solve more precisely than the system it's
+  // reading from already does. `offsetTop`/`offsetLeft` are relative to
+  // the nearest positioned ancestor, which for every matched element here
+  // is the scroller itself (`.milkdown`/`.editor-mount-virtualized`, both
+  // `position: relative`) -- exactly the same origin `toScrollSpacePoints`
+  // already measures against via `scrollerRect`.
+  function measureContentExtent(scroller: HTMLElement): { width: number; height: number } {
+    let width = 0;
+    let height = 0;
+    const content = scroller.querySelectorAll<HTMLElement>(":scope > .ProseMirror, :scope > .chunk-slot");
+    for (const el of content) {
+      width = Math.max(width, el.offsetLeft + el.offsetWidth);
+      height = Math.max(height, el.offsetTop + el.offsetHeight);
+    }
+    return { width, height };
+  }
+
+  // Scroll-space analogue of `toCanvasPoints` -- resolves each point to a
+  // coordinate measured from the top-left of the scroller's own SCROLLABLE
+  // CONTENT (stable across scrolling, since the SVG layer scrolls natively
+  // along with that same content) rather than canvas-local/viewport-relative
+  // pixels. Built directly on `resolveClientPoint` (unchanged, still
+  // viewport-relative) -- the conversion is the same `+ scrollTop` trick
+  // `ScrollPoint`/`SketchPoint` already bake into their own stored `yDoc`,
+  // just applied uniformly to every point kind here rather than only those
+  // two: `scrollSpaceY = clientY - scrollerRect.top + scrollTop`. For a
+  // scroll/sketch point specifically, substituting its own
+  // `resolveClientPoint` result (`yDoc - scrollTop`) into that formula
+  // cancels the scrollTop term entirely, leaving `yDoc - scrollerRect.top`
+  // -- a value that doesn't depend on the CURRENT scroll position at all,
+  // confirming those points get the exact same "fixed point in the
+  // content's own coordinate space" placement this redesign gives every
+  // other kind, with no special-casing needed here.
+  function toScrollSpacePoints(
+    points: StrokePoint[],
+    scrollTop: number,
+    scrollerRect: DOMRect,
+    pressures?: number[],
+  ): { x: number; y: number; pressure?: number }[] {
+    const result: { x: number; y: number; pressure?: number }[] = [];
+    for (let i = 0; i < points.length; i++) {
+      const resolved = resolveClientPoint(points[i]!, scrollTop);
+      if (resolved) {
+        result.push({
+          x: resolved.clientX - scrollerRect.left,
+          y: resolved.clientY - scrollerRect.top + scrollTop,
+          pressure: pressures?.[i],
+        });
+      }
+    }
+    return result;
+  }
+
+  // Removes a stroke's own `<path>` from the ink SVG layer, if it has one.
+  // Used whenever a stroke is dropped from `strokesRef` entirely (cleared,
+  // deleted via selection, or filtered out because all its points were
+  // remapped away) -- `renderStrokeToSvg` below handles the "still present
+  // but temporarily unresolvable" case (e.g. a virtualized chunk that just
+  // unmounted) on its own, via the same function.
+  function removeStrokeSvg(stroke: Stroke) {
+    stroke.svgPath?.remove();
+    stroke.svgPath = undefined;
+  }
+
+  // Creates (on first call) or updates (on every later call) ONE stroke's
+  // own `<path>` element to reflect its current scroll-space shape/position
+  // -- the direct replacement for the old redrawAll's per-stroke WebGL/2D
+  // fill loop, just producing an SVG path string via the same shared
+  // pen-engine outline call (`strokeOutlineToSvgPathData`) instead of
+  // filling a raster. `last: true` since every stroke reaching this
+  // function is already complete (see handlePointerMove for the
+  // in-progress case, which never touches this). Removes the stroke's own
+  // `<path>` (without touching `strokesRef` itself) when it currently
+  // can't be resolved at all -- e.g. a pm-chunk/pm-chunk-rigid stroke whose
+  // chunk isn't mounted right now -- so it simply doesn't render rather
+  // than showing stale geometry; `syncAllStrokesSvg`/a later
+  // `handleChunkReady` call naturally recreates it once the chunk (or
+  // whatever else was missing) becomes available again.
+  function renderStrokeToSvg(stroke: Stroke, scrollTop: number) {
+    const svg = ensureInkSvgLayer();
+    const scroller = getScroller();
+    if (!svg || !scroller) {
+      removeStrokeSvg(stroke);
+      return;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const points = toScrollSpacePoints(stroke.points, scrollTop, scrollerRect, stroke.pressures);
+    const d = strokeOutlineToSvgPathData(points, stroke.penStyle, true);
+    if (!d) {
+      removeStrokeSvg(stroke);
+      return;
+    }
+    let path = stroke.svgPath;
+    if (!path) {
+      path = document.createElementNS(SVG_NS, "path");
+      svg.appendChild(path);
+      stroke.svgPath = path;
+    }
+    path.setAttribute("d", d);
+    path.setAttribute("fill", stroke.penStyle.color);
+    path.setAttribute("fill-opacity", String(stroke.penStyle.opacity ?? 1));
+  }
+
+  // Syncs EVERY stroke's own SVG path to its current scroll-space
+  // position/shape -- called from the same trigger points the old
+  // redrawAll's full-canvas repaint used to be (rehydration, a document
+  // edit that remapped positions, a resize/reflow), just touching each
+  // stroke's own DOM element independently rather than re-rasterizing
+  // everything from scratch onto a shared canvas.
+  function syncAllStrokesSvg(scrollTop: number) {
+    for (const stroke of strokesRef.current) renderStrokeToSvg(stroke, scrollTop);
+  }
+
+  // Clears the VISIBLE canvas to fully transparent, independent of
+  // whatever transform is currently active (same identity-transform-reset
+  // technique the old `blitCommittedToVisible` used for its own blit) --
+  // this canvas no longer has a committed raster to restore FROM, so
+  // "erase whatever was there a moment ago" is now just a plain clear.
+  function clearVisibleCanvas() {
     const canvas = canvasRef.current;
-    const committed = committedCanvasRef.current;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || !committed) return;
+    if (!canvas || !ctx) return;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(committed, 0, 0);
     ctx.restore();
   }
 
-  // Repaints every completed stroke from scratch onto the COMMITTED canvas
-  // (the whole point of keeping strokes as vector data rather than baked
-  // pixels), then blits the result onto the visible one. Also what makes
-  // resize (which clears a canvas's pixel buffer as a side effect of
-  // reassigning width/height) non-destructive, and what applies a reflow
-  // (for PM/PM-chunk-anchored strokes) or a scroll (any kind) after the
-  // fact. Also the one place a just-finished stroke gets folded into the
-  // committed baseline (see stopDrawing) -- without that, the NEXT stroke's
-  // first `blitCommittedToVisible` call would restore a baseline missing
-  // the previous one, visibly erasing it the instant a new stroke starts.
-  //
-  // Each stroke is filled as a variable-width outline polygon (pen-engine's
-  // own output), not stroked as a uniform-width polyline -- `last: true`
-  // here since every stroke reaching this function is already complete
-  // (see handlePointerMove for the in-progress case). Filled via WebGL
-  // when available (measured 9x-20x+ faster than Canvas2D for this exact
-  // operation -- see webglStrokeRenderer.ts's own top comment), falling
-  // back to the original Canvas2D `ctx.fill(Path2D)` path otherwise; both
-  // branches compute the IDENTICAL outline polygon via the same
-  // computeStrokeOutline/pen-engine call, so only the fill technique
-  // differs, not the geometry.
+  // The canvas's own redraw entry point -- clears it (nothing drawn there
+  // between gestures now that completed strokes live in SVG), syncs every
+  // stroke's SVG position/shape, then draws the selection box overlay (if
+  // any selection currently exists) on top. Called from the same trigger
+  // points as before (rehydration, a document-changing transaction,
+  // resize) -- see this file's own top comment for the full redesign this
+  // replaces and why.
   function redrawAll(scrollTop: number) {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const { canvas: committed, kind } = ensureCommittedRenderer();
-    const canvasRect = canvas.getBoundingClientRect();
-
-    if (kind === "webgl") {
-      const renderer = (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer;
-      const glStrokes: { outline: number[][]; colorRgb: [number, number, number]; alpha: number }[] = [];
-      for (const stroke of strokesRef.current) {
-        const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
-        const outline = computeStrokeOutline(points, stroke.penStyle, true);
-        if (!outline) continue;
-        glStrokes.push({ outline, colorRgb: hexToRgb(stroke.penStyle.color), alpha: stroke.penStyle.opacity ?? 1 });
-      }
-      renderer.fillStrokes(glStrokes);
-      if (renderer.isLost()) {
-        // Lost mid-call (or was already lost and fillStrokes no-op'd) --
-        // recover onto a fresh 2D-backed canvas and redraw immediately
-        // rather than leaving this frame half-rendered.
-        redrawAll(scrollTop);
-        return;
-      }
-    } else {
-      const committedCtx = committed.getContext("2d");
-      if (!committedCtx) return;
-      committedCtx.clearRect(0, 0, committed.width, committed.height);
-      for (const stroke of strokesRef.current) {
-        const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
-        const path = strokeOutlineToPath2D(points, stroke.penStyle, true);
-        if (!path) continue;
-        committedCtx.fillStyle = stroke.penStyle.color;
-        committedCtx.globalAlpha = stroke.penStyle.opacity ?? 1;
-        committedCtx.fill(path);
-      }
-      committedCtx.globalAlpha = 1;
-    }
-    blitCommittedToVisible();
-    // UX_PLAN.md Phase 11 -- redrawn on this exact cadence (scroll/
-    // transaction/resize/commit, same as everything else above) so a
-    // persisted selection's own dashed box tracks reflow/scroll
-    // identically to the strokes it surrounds. Selection UI only, so it's
-    // drawn directly on the visible canvas, never folded into the
-    // committed baseline above.
+    clearVisibleCanvas();
+    syncAllStrokesSvg(scrollTop);
+    // UX_PLAN.md Phase 11 -- still canvas-based, viewport-relative UI: a
+    // short-lived, active-editing-only affordance where the old
+    // scroll-redraw approach's worst case (a one-frame lag) was never the
+    // complaint the SVG redesign above exists to fix.
     drawSelectionOverlay(scrollTop);
   }
 
-  // Folds JUST the one newly-completed stroke into the committed canvas's
-  // EXISTING content, without clearing/refilling every other stroke --
-  // requested directly, since redrawAll's own full-refill cost scales
-  // with total stroke count, and a stroke's own completion is the one
-  // redrawAll trigger where nothing ELSE could have changed in the
-  // meantime (unlike scroll/edit/resize, all of which can move every
-  // OTHER stroke's own on-screen position too, and so still need a full
-  // redrawAll -- see stopDrawing's own call site for why only THIS one
-  // trigger qualifies). Correct only because DrawLayer is exclusively
-  // active in Draw mode (text focus -- and so edits -- is unreachable)
-  // and a single-finger stroke's own touch-action:none already blocks
-  // the browser's native scroll gesture for the gesture's own duration,
-  // so the committed canvas's content at the moment this runs is
-  // GUARANTEED to still be exactly what the last redrawAll/append left
-  // it as.
-  //
-  // Falls back to a full redrawAll whenever appending wouldn't actually
-  // be correct: the committed renderer doesn't already hold valid prior
-  // content to append onto (the very first stroke ever drawn, or a
-  // context-loss recovery that just replaced the canvas with a blank
-  // one) -- appending in either case would silently lose every
-  // previously-drawn stroke, since nothing else here knows what else was
-  // on that canvas before.
-  function appendStrokeToCommitted(stroke: Stroke, scrollTop: number) {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const existing = committedRendererRef.current;
-    const hasValidExistingContent =
-      (existing?.kind === "webgl" && !existing.renderer.isLost() && committedCanvasRef.current) ||
-      (existing?.kind === "2d" && committedCanvasRef.current);
-    if (!hasValidExistingContent) {
-      redrawAll(scrollTop);
-      return;
-    }
-
-    const { canvas: committed, kind } = ensureCommittedRenderer();
-    const canvasRect = canvas.getBoundingClientRect();
-    const points = toCanvasPoints(stroke.points, scrollTop, canvasRect, stroke.pressures);
-
-    if (kind === "webgl") {
-      const renderer = (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer;
-      const outline = computeStrokeOutline(points, stroke.penStyle, true);
-      if (outline) {
-        renderer.appendStroke({ outline, colorRgb: hexToRgb(stroke.penStyle.color), alpha: stroke.penStyle.opacity ?? 1 });
-      }
-      if (renderer.isLost()) {
-        // Lost mid-call -- the canvas's entire content (not just this
-        // stroke) is gone regardless of what was on it before; only a
-        // full redraw (onto the fresh canvas ensureCommittedRenderer will
-        // create next time) can recover it.
-        redrawAll(scrollTop);
-        return;
-      }
-    } else {
-      const committedCtx = committed.getContext("2d");
-      if (!committedCtx) return;
-      const path = strokeOutlineToPath2D(points, stroke.penStyle, true);
-      if (path) {
-        committedCtx.fillStyle = stroke.penStyle.color;
-        committedCtx.globalAlpha = stroke.penStyle.opacity ?? 1;
-        committedCtx.fill(path);
-        committedCtx.globalAlpha = 1;
-      }
-    }
-    blitCommittedToVisible();
+  // Creates the just-finished stroke's own `<path>` directly, without
+  // re-syncing every OTHER stroke -- the SVG analogue of the old
+  // `appendStrokeToCommitted`'s "don't pay for a full redraw when nothing
+  // ELSE could have moved" optimization, same reasoning (DrawLayer is only
+  // ever active in Draw mode, where text focus/edits are unreachable, so
+  // no other stroke's own position could have changed during this
+  // gesture). Unlike the old raster version, there's no "does the
+  // committed renderer already hold valid prior content" fallback needed
+  // here at all -- each stroke's `<path>` is independent DOM state, not a
+  // shared pixel buffer that could be missing/stale.
+  function commitStrokeToSvg(stroke: Stroke, scrollTop: number) {
+    renderStrokeToSvg(stroke, scrollTop);
   }
 
   function toInkPenStyle(penStyle: PenStyle): InkStroke["penStyle"] {
@@ -1111,23 +1246,15 @@ export function DrawLayer({
   // Keep the canvas's backing resolution matched to its on-screen size
   // (device-pixel-ratio aware) whenever that size changes -- e.g. the
   // keyboard opening/closing resizes .editor-content via --keyboard-inset.
-  // Reassigning width/height resets a canvas's own pixel buffer, so this
-  // repaints from strokesRef immediately after. The committed (offscreen)
-  // canvas is resized in lockstep, same dimensions/scale -- blitCommittedToVisible's
-  // identity-transform blit assumes both canvases' backing pixels line up
-  // 1:1, which only holds if they're always resized together.
+  // Reassigning width/height resets a canvas's own pixel buffer, so
+  // `redrawAll` below re-syncs ink (SVG, unaffected by this canvas's own
+  // resize) and redraws the selection overlay (canvas) immediately after.
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
 
     const resize = () => {
-      // Fetched fresh on every call, not cached across them -- a lost
-      // WebGL context can replace the committed canvas element entirely
-      // mid-session (see ensureCommittedRenderer's own comment), and a
-      // cached reference here would silently keep resizing the discarded
-      // old element forever.
-      const { canvas: committed, kind } = ensureCommittedRenderer();
       const rect = container.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       // TEMP DIAGNOSTIC [dz-orient] -- forwarded to adb logcat via Tauri's
@@ -1139,18 +1266,17 @@ export function DrawLayer({
         "[dz-orient] resize() fired",
         JSON.stringify({ rectW: rect.width, rectH: rect.height, dpr, winInnerW: window.innerWidth, winInnerH: window.innerHeight }),
       );
-      for (const target of [canvas, committed]) {
-        target.width = Math.max(1, Math.round(rect.width * dpr));
-        target.height = Math.max(1, Math.round(rect.height * dpr));
-        // A no-op for a WebGL-backed committed canvas (getContext("2d")
-        // returns null once a canvas's context type is fixed to webgl) --
-        // that canvas's own equivalent is the renderer.resize() call
-        // below, since WebGL has no ctx.scale(dpr,dpr) analogue.
-        target.getContext("2d")?.scale(dpr, dpr);
-      }
-      if (kind === "webgl") {
-        (committedRendererRef.current as { kind: "webgl"; renderer: WebglStrokeRenderer }).renderer.resize(rect.width, rect.height);
-      }
+      // Only the visible canvas needs its own backing-buffer resize now --
+      // completed strokes render as resolution-independent SVG, with no
+      // pixel buffer/dpr concept of their own at all (see this file's own
+      // top comment).
+      canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      canvas.getContext("2d")?.scale(dpr, dpr);
+      // Resize/reflow can change text layout (e.g. a width change
+      // re-wrapping a line), which changes `coordsAtPos`'s own result --
+      // so every stroke's scroll-space position still needs recomputing
+      // here, same as before.
       redrawAll(getScrollTop());
       // TEMP FIX ATTEMPT [dz-orient] -- confirmed (on a real device) that
       // the visible canvas's OWN attributes/backing buffer already match its
@@ -1229,60 +1355,57 @@ export function DrawLayer({
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", handleWindowResize);
-      if (committedRendererRef.current?.kind === "webgl") committedRendererRef.current.renderer.dispose();
+      // Defensive, not strictly load-bearing in practice: the scroller
+      // this was injected into (`.milkdown`/`.editor-mount-virtualized`)
+      // is itself torn down alongside this component in every real
+      // lifecycle this app has, which would take the SVG with it
+      // regardless -- but an explicit removal costs nothing and avoids
+      // ever leaving a dangling layer behind.
+      svgRootRef.current?.remove();
+      svgRootRef.current = null;
     };
   }, []);
 
-  // Keeps already-drawn strokes aligned with whatever content they were
-  // drawn over as the user scrolls -- needed even for PM/PM-chunk-anchored
-  // strokes, since `coordsAtPos` returns viewport-relative coordinates
-  // that genuinely change after a pure scroll with no doc change at all.
+  // A pure scroll, on its own, no longer needs this file to do ANYTHING to
+  // keep completed/persisted ink aligned with the content it's drawn over
+  // -- see this file's own top comment for the full redesign. Every
+  // committed stroke's `<path>` lives in scroll-space coordinates inside
+  // the real scrollable container, so the browser's own native scrolling
+  // already moves it in perfect lockstep with the surrounding text, with
+  // zero JS involved. (An earlier version of this fix drove a full
+  // `redrawAll` -- re-resolving and re-painting every stroke -- from a
+  // `requestAnimationFrame` poll of `scrollTop` on every frame; this was
+  // itself the fix for a real "ink shakes/trembles while scrolling" bug
+  // caused by a `scroll`-event-triggered redraw landing one frame behind
+  // the compositor's own scroll update on some engines. That polling loop
+  // is no longer needed: recomputing scroll-space coordinates on every
+  // scroll tick was pure waste once those coordinates are, by
+  // construction, scroll-INVARIANT -- the SVG redesign fixes the
+  // underlying timing gap structurally rather than racing it with a
+  // tighter JS loop.)
   //
-  // Driven by a persistent `requestAnimationFrame` loop that polls the
-  // live scroller's own `scrollTop` every frame, NOT a `scroll` event
-  // listener (the original approach, and the real root cause of a
-  // user-reported "ink shakes/trembles a little while scrolling" bug).
-  // Confirmed directly, not assumed: a per-redraw timing instrumentation
-  // (temporarily added, then removed) measured `redrawAll` itself taking
-  // only ~4-5ms even for several dense, multi-point strokes -- nowhere
-  // near expensive enough to explain visible jank on its own, ruling out
-  // "redraw is too slow" as the cause. The real issue is ordering: setting
-  // `scrollTop` (whether programmatically or via a real touch/momentum
-  // scroll) dispatches the browser's own native `scroll` event on a
-  // separate task from the compositor's own per-frame scroll-position
-  // update -- the content visibly scrolls to its new position regardless,
-  // but a `scroll`-event-triggered redraw can only ever repaint the canvas
-  // AFTER that event is dispatched, which is not guaranteed to land within
-  // the SAME frame the content itself already moved in on every engine.
-  // That one-frame (or more) lag, repeating on every scroll-driven frame
-  // during continuous/momentum scrolling, is exactly what reads as the
-  // ink "trembling"/lagging a beat behind the text it's anchored to --
-  // this codebase has hit this same class of WebView-specific
-  // event-vs-compositor timing gap before (see the orientation-stretch
-  // bug's own writeup). Polling `scrollTop` directly inside a `rAF`
-  // callback instead samples the authoritative, live property value at
-  // literally the same cadence the browser paints at, so the canvas can
-  // never fall more than one frame behind regardless of how `scroll`
-  // events happen to be throttled/coalesced/delayed on a given engine.
-  // Checking "did scrollTop actually change since last frame" before
-  // calling `redrawAll` (rather than redrawing unconditionally every
-  // frame) keeps this effectively free while nothing is scrolling -- a
-  // single property read + comparison, the same cost `getScrollTop`
-  // already pays elsewhere, versus a full redraw only when there's
-  // actually something new to paint.
+  // The one thing on this canvas that's still viewport-relative and so
+  // DOES need to move on pure scroll: the selection box overlay (UX_PLAN.md
+  // Phase 11), if a selection currently exists -- a plain capture-phase
+  // `scroll` listener is correct here, not the rAF-polling approach above,
+  // since this is a short-lived, active-editing-only UI affordance where
+  // the old approach's worst case (a one-frame lag) was never the
+  // complaint that investigation was about. Listens in the CAPTURE phase
+  // on the always-present `.editor-content` wrapper (scroll events don't
+  // bubble, but capture-phase listeners on an ancestor still fire on the
+  // way down to the real target regardless), so one listener catches
+  // scroll from either editor path's real container without needing to
+  // know which is live.
   useEffect(() => {
-    let frameId: number;
-    let lastScrollTop = getScrollTop();
-    const tick = () => {
-      const scrollTop = getScrollTop();
-      if (scrollTop !== lastScrollTop) {
-        lastScrollTop = scrollTop;
-        redrawAll(scrollTop);
-      }
-      frameId = requestAnimationFrame(tick);
+    const content = containerRef.current?.closest(".editor-content");
+    if (!content) return;
+    const handleScroll = (event: Event) => {
+      const scrollTop = (event.target as HTMLElement).scrollTop;
+      clearVisibleCanvas();
+      drawSelectionOverlay(scrollTop);
     };
-    frameId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameId);
+    content.addEventListener("scroll", handleScroll, { capture: true, passive: true });
+    return () => content.removeEventListener("scroll", handleScroll, { capture: true });
   }, []);
 
   // Subscribes to the single instance's transaction stream (see
@@ -1350,7 +1473,12 @@ export function DrawLayer({
         }
       }
       const before = strokesRef.current.length;
-      strokesRef.current = strokesRef.current.filter((stroke) => stroke.points.length > 0);
+      const kept: Stroke[] = [];
+      for (const stroke of strokesRef.current) {
+        if (stroke.points.length > 0) kept.push(stroke);
+        else removeStrokeSvg(stroke);
+      }
+      strokesRef.current = kept;
       if (strokesRef.current.length !== before) changed = true;
       redrawAll(getScrollTop());
       // Deferred, not dispatched synchronously from here: this callback
@@ -1398,7 +1526,12 @@ export function DrawLayer({
         for (const stroke of strokesRef.current) {
           stroke.points = stroke.points.filter((p) => !((p.kind === "pm-chunk" || p.kind === "pm-chunk-rigid") && p.chunkId === chunkId));
         }
-        strokesRef.current = strokesRef.current.filter((stroke) => stroke.points.length > 0);
+        const kept: Stroke[] = [];
+        for (const stroke of strokesRef.current) {
+          if (stroke.points.length > 0) kept.push(stroke);
+          else removeStrokeSvg(stroke);
+        }
+        strokesRef.current = kept;
         if (data) {
           for (const stroke of data.strokes) {
             strokesRef.current.push({
@@ -1448,7 +1581,12 @@ export function DrawLayer({
         }
       }
       const before = strokesRef.current.length;
-      strokesRef.current = strokesRef.current.filter((stroke) => stroke.points.length > 0);
+      const kept: Stroke[] = [];
+      for (const stroke of strokesRef.current) {
+        if (stroke.points.length > 0) kept.push(stroke);
+        else removeStrokeSvg(stroke);
+      }
+      strokesRef.current = kept;
       if (strokesRef.current.length !== before) changed = true;
       redrawAll(getScrollTop());
       // Deferred for the identical reason the single-instance case defers
@@ -1593,10 +1731,10 @@ export function DrawLayer({
       const point: CanvasPoint = { x: event.clientX - canvasRect.left, y: event.clientY - canvasRect.top };
       if (selectionGesture.kind === "rect") selectionGesture.current = point;
       else selectionGesture.path.push(point);
-      // Re-blits the committed baseline (erasing the PREVIOUS frame's
-      // in-progress outline, same reason ink's own live preview does
-      // this) before stroking the shape's current extent on top.
-      blitCommittedToVisible();
+      // Clears the PREVIOUS frame's in-progress outline (no committed
+      // raster to restore from anymore -- see this file's own top comment)
+      // before stroking the shape's current extent on top.
+      clearVisibleCanvas();
       strokeInProgressSelectionShape(ctx, selectionGesture);
       return;
     }
@@ -1623,10 +1761,11 @@ export function DrawLayer({
     const newPoint = capturePoint(event);
     pointsRef.current.push(newPoint);
     pressuresRef.current?.push(event.pressure);
-    // GPU-backed blit of the committed baseline, replacing the old
-    // getImageData/putImageData pair -- see committedCanvasRef's own
-    // comment for why.
-    blitCommittedToVisible();
+    // Clears the previous frame's in-progress preview -- no committed
+    // raster to restore a baseline from anymore (see this file's own top
+    // comment); completed strokes render in the SVG layer underneath,
+    // untouched by this clear.
+    clearVisibleCanvas();
 
     // Hands the point just captured to pen-engine -- NOT by calling
     // resolveClientPoint(newPoint, ...) first, which would redundantly
@@ -1648,17 +1787,18 @@ export function DrawLayer({
     // was the second confirmed O(n)-in-stroke-length per-move cost,
     // alongside the point-resolution one the engine's own buffer fixed).
     // The stroke's true tapered shape still renders exactly once, via
-    // strokeOutlineToPath2D, the instant the gesture ends -- stopDrawing's
-    // own redrawAll call folds the just-finished stroke into the committed
-    // canvas with `last: true`, so nothing extra is needed here to produce
-    // the final look; this block ONLY ever draws the in-progress preview.
+    // strokeOutlineToSvgPathData, the instant the gesture ends --
+    // stopDrawing's own commitStrokeToSvg call creates the just-finished
+    // stroke's real `<path>` with `last: true`, so nothing extra is needed
+    // here to produce the final look; this block ONLY ever draws the
+    // in-progress preview.
     const points = getPenGestureLivePoints();
     if (points.length === 0) return;
     ctx.globalAlpha = penStyle.opacity ?? 1;
     if (points.length === 1) {
       // A single tap, no movement yet -- no line exists to stroke. A small
       // filled dot at the pen's own width keeps this consistent with
-      // strokeOutlineToPath2D's own "a lone point should still render
+      // strokeOutlineToSvgPathData's own "a lone point should still render
       // something visible" fix for the committed case (see that file), so
       // the live preview doesn't silently regress it during this phase.
       ctx.fillStyle = penStyle.color;
@@ -1696,10 +1836,13 @@ export function DrawLayer({
         );
         for (const chunkId of chunkIds) syncInkForChunk(chunkId);
       }
-      // Folds JUST the just-finished stroke into the committed baseline --
-      // see appendStrokeToCommitted's own comment on why this (rather than
-      // redrawAll's full refill) is correct specifically here.
-      appendStrokeToCommitted(finishedStroke, getScrollTop());
+      // Clears the cheap uniform-width live-preview line (its job is done)
+      // and creates the just-finished stroke's own real, tapered `<path>`
+      // in the ink SVG layer -- see commitStrokeToSvg's own comment on why
+      // this (rather than redrawAll's full resync) is correct specifically
+      // here.
+      clearVisibleCanvas();
+      commitStrokeToSvg(finishedStroke, getScrollTop());
     }
     drawingRef.current = false;
     pointsRef.current = [];
@@ -1786,6 +1929,7 @@ export function DrawLayer({
       for (const point of stroke.points) {
         if (point.kind === "pm-chunk" || point.kind === "pm-chunk-rigid") touchedChunkIds.add(point.chunkId);
       }
+      removeStrokeSvg(stroke);
       return false;
     });
     selectedIndicesRef.current = new Set();
@@ -1820,12 +1964,9 @@ export function DrawLayer({
       ),
     );
     const hadSingle = !!editorRef.current;
+    for (const stroke of strokesRef.current) removeStrokeSvg(stroke);
     strokesRef.current = [];
     selectedIndicesRef.current = new Set();
-    // Clears both the committed and visible canvases (0 strokes to redraw),
-    // rather than a direct clearRect on just the visible one -- the
-    // committed canvas needs to reflect "nothing drawn" too, or the next
-    // stroke's first blitCommittedToVisible would resurrect the "cleared" ink.
     redrawAll(getScrollTop());
     if (hadSingle) syncInkSingle();
     for (const chunkId of chunkIds) syncInkForChunk(chunkId);

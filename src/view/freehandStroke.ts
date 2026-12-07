@@ -238,6 +238,27 @@ export function strokeOutlineToPath2D(
 }
 
 /**
+ * Same engine call as strokeOutlineToPath2D above, but returns the raw SVG
+ * path `d` string directly rather than wrapping it in a Canvas2D-specific
+ * `Path2D` -- for a REAL `<svg><path>` element (DrawLayer.tsx's committed/
+ * persisted strokes, which render as actual SVG elements living inside the
+ * scrollable content itself rather than a canvas raster -- see that file's
+ * own top comment for why). Reuses the identical
+ * computeStrokeOutline/getSvgPathFromStroke pipeline every other backend
+ * already shares, so an SVG-rendered stroke's shape is pixel-identical to
+ * what the same points would have produced via the canvas/WebGL paths.
+ */
+export function strokeOutlineToSvgPathData(
+  points: { x: number; y: number; pressure?: number }[],
+  penStyle: PenStyle,
+  last: boolean,
+): string | null {
+  const outline = computeStrokeOutline(points, penStyle, last);
+  if (!outline) return null;
+  return getSvgPathFromStroke(outline);
+}
+
+/**
  * Same engine call as strokeOutlineToPath2D above, but returns the raw
  * outline polygon (flat [x, y] pairs) instead of wrapping it in a
  * Canvas2D-specific Path2D -- for a renderer that consumes the geometry

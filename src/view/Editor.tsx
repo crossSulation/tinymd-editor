@@ -123,10 +123,10 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const [, bumpTick] = useState(0);
   const [mode, setMode] = useState<EditorMode>("text");
   const [penStyle, setPenStyle] = useState<PenStyle>(PEN_STYLES[0]!);
-  const [anchorMode, setAnchorMode] = useState<DrawAnchorMode>("pin");
+  const [anchorMode, setAnchorMode] = useState<DrawAnchorMode>("sketch");
   // UX_PLAN.md Phase 11 -- see `SelectionTool`'s own doc comment.
   const [selectionTool, setSelectionTool] = useState<SelectionTool>("none");
-  const [pagingMode, setPagingMode] = useState(false);
+  const [pagingMode, setPagingMode] = useState(true);
   // Full-screen Mermaid authoring surface (UX_PLAN.md Phase 6) -- null
   // means closed. Opened by Toolbar.tsx's "Mermaid diagram" insert action
   // or its "Edit diagram" button (shown for a selected Mermaid code
