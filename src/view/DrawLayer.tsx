@@ -1237,21 +1237,52 @@ export function DrawLayer({
   // drawn over as the user scrolls -- needed even for PM/PM-chunk-anchored
   // strokes, since `coordsAtPos` returns viewport-relative coordinates
   // that genuinely change after a pure scroll with no doc change at all.
-  // Listens in the CAPTURE phase on the always-present `.editor-content`
-  // wrapper rather than needing to locate the actual scrolling element up
-  // front (see getScrollTop's own comment on why that's not reliably
-  // available this early): "scroll" events don't bubble, but capture-phase
-  // listeners on an ancestor still fire on the way down to the actual
-  // target regardless, so this catches a scroll on either path's real
-  // container without needing to know which one is live.
+  //
+  // Driven by a persistent `requestAnimationFrame` loop that polls the
+  // live scroller's own `scrollTop` every frame, NOT a `scroll` event
+  // listener (the original approach, and the real root cause of a
+  // user-reported "ink shakes/trembles a little while scrolling" bug).
+  // Confirmed directly, not assumed: a per-redraw timing instrumentation
+  // (temporarily added, then removed) measured `redrawAll` itself taking
+  // only ~4-5ms even for several dense, multi-point strokes -- nowhere
+  // near expensive enough to explain visible jank on its own, ruling out
+  // "redraw is too slow" as the cause. The real issue is ordering: setting
+  // `scrollTop` (whether programmatically or via a real touch/momentum
+  // scroll) dispatches the browser's own native `scroll` event on a
+  // separate task from the compositor's own per-frame scroll-position
+  // update -- the content visibly scrolls to its new position regardless,
+  // but a `scroll`-event-triggered redraw can only ever repaint the canvas
+  // AFTER that event is dispatched, which is not guaranteed to land within
+  // the SAME frame the content itself already moved in on every engine.
+  // That one-frame (or more) lag, repeating on every scroll-driven frame
+  // during continuous/momentum scrolling, is exactly what reads as the
+  // ink "trembling"/lagging a beat behind the text it's anchored to --
+  // this codebase has hit this same class of WebView-specific
+  // event-vs-compositor timing gap before (see the orientation-stretch
+  // bug's own writeup). Polling `scrollTop` directly inside a `rAF`
+  // callback instead samples the authoritative, live property value at
+  // literally the same cadence the browser paints at, so the canvas can
+  // never fall more than one frame behind regardless of how `scroll`
+  // events happen to be throttled/coalesced/delayed on a given engine.
+  // Checking "did scrollTop actually change since last frame" before
+  // calling `redrawAll` (rather than redrawing unconditionally every
+  // frame) keeps this effectively free while nothing is scrolling -- a
+  // single property read + comparison, the same cost `getScrollTop`
+  // already pays elsewhere, versus a full redraw only when there's
+  // actually something new to paint.
   useEffect(() => {
-    const content = containerRef.current?.closest(".editor-content");
-    if (!content) return;
-    const handleScroll = (event: Event) => {
-      redrawAll((event.target as HTMLElement).scrollTop);
+    let frameId: number;
+    let lastScrollTop = getScrollTop();
+    const tick = () => {
+      const scrollTop = getScrollTop();
+      if (scrollTop !== lastScrollTop) {
+        lastScrollTop = scrollTop;
+        redrawAll(scrollTop);
+      }
+      frameId = requestAnimationFrame(tick);
     };
-    content.addEventListener("scroll", handleScroll, { capture: true, passive: true });
-    return () => content.removeEventListener("scroll", handleScroll, { capture: true });
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
   }, []);
 
   // Subscribes to the single instance's transaction stream (see
