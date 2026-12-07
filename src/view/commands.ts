@@ -60,6 +60,7 @@ export interface EditorCommands extends TableCommands {
   outdentListItem: Command;
   indentListItem: Command;
   insertHorizontalRule: Command;
+  insertPageBreak: Command;
   insertCallout: Command;
   insertToggleList: Command;
   insertTaskList: Command;
@@ -111,6 +112,14 @@ export function createCommands(schema: Schema): EditorCommands {
 
   const insertHorizontalRule: Command = (state, dispatch) => {
     if (dispatch) dispatch(state.tr.replaceSelectionWith(schema.nodes.hr!.create()));
+    return true;
+  };
+
+  // A manual, Word-style page break (Ctrl+Enter semantics) -- see
+  // pageBreak.ts's own doc comment and PagingLayer.tsx for how this
+  // becomes a forced page boundary.
+  const insertPageBreak: Command = (state, dispatch) => {
+    if (dispatch) dispatch(state.tr.replaceSelectionWith(schema.nodes.page_break!.create()));
     return true;
   };
 
@@ -267,6 +276,7 @@ export function createCommands(schema: Schema): EditorCommands {
     outdentListItem,
     indentListItem,
     insertHorizontalRule,
+    insertPageBreak,
     insertCallout,
     insertToggleList,
     insertTaskList,

@@ -321,7 +321,9 @@ export function Toolbar({
   // doesn't require the editor to currently have DOM focus.
   const mediaSelection = state?.selection instanceof NodeSelection ? state.selection : null;
   const selectedMediaType =
-    mediaSelection && schema && [schema.nodes.image, schema.nodes.video, schema.nodes.audio, schema.nodes.code_block].includes(mediaSelection.node.type)
+    mediaSelection &&
+    schema &&
+    [schema.nodes.image, schema.nodes.video, schema.nodes.audio, schema.nodes.code_block, schema.nodes.page_break].includes(mediaSelection.node.type)
       ? mediaSelection.node.type
       : null;
 
@@ -600,6 +602,7 @@ export function Toolbar({
           items: [
             { label: "▦", title: "Insert table", command: commands.insertTable(editor.ctx, 3, 3) },
             { label: "—", title: "Horizontal rule", command: commands.insertHorizontalRule },
+            { label: "⤓", title: "Page break", command: commands.insertPageBreak },
           ],
         },
         {

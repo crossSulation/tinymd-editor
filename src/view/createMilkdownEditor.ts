@@ -35,6 +35,7 @@ import { toggleListNodeSchema, toggleListNodeView, toggleSummaryNodeSchema, togg
 import { searchPlugin } from "./searchPlugin";
 import { imagePastePlugin } from "./imagePaste";
 import { inlineMathNodeSchema, inlineMathNodeView, inlineMathRemark } from "./inlineMath";
+import { pageBreakNodeSchema, pageBreakRemark } from "./pageBreak";
 
 export interface BuildMilkdownEditorOptions {
   mount: HTMLElement;
@@ -254,6 +255,8 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
     .use(inlineMathNodeSchema)
     .use(inlineMathNodeView)
     .use(inlineMathRemark)
+    .use(pageBreakNodeSchema)
+    .use(pageBreakRemark)
     .use(createPlaceholderPlugin(placeholder))
     .use(createClickPastEndPlugin())
     .use(createCodeBlockLongPressPlugin())

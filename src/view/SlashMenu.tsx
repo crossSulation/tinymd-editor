@@ -74,6 +74,7 @@ const ITEMS: SlashItem[] = [
   { id: "quote", label: "Quote", keywords: "blockquote quote", hint: '"', icon: "M5 6h5v6H6v3M14 6h5v6h-4v3", group: "Basic", run: (view, _e, commands) => commands.toggleBlockquote(view.state, view.dispatch) },
   { id: "callout", label: "Callout", keywords: "callout note alert", hint: "!", icon: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 8v5M12 16h.01", group: "Basic", run: (view, _e, commands) => commands.insertCallout(view.state, view.dispatch) },
   { id: "divider", label: "Divider", keywords: "divider hr rule", hint: "---", icon: "M3 12h18", group: "Basic", run: (view, _e, commands) => commands.insertHorizontalRule(view.state, view.dispatch) },
+  { id: "page-break", label: "Page break", keywords: "page break pagebreak newpage", hint: "⤓", icon: "M3 7h18M3 17h18M8 12h2m4 0h2", group: "Basic", run: (view, _e, commands) => commands.insertPageBreak(view.state, view.dispatch) },
   // Rich blocks
   { id: "table", label: "Table", keywords: "table grid", hint: "|", icon: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M3 15h18M10 4v16", group: "Rich blocks", run: (view, editor, commands) => commands.insertTable(editor.ctx, 3, 3)(view.state, view.dispatch) },
   // "code"/"latex" are special-cased by id in runItem below (open
