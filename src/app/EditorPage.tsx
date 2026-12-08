@@ -361,7 +361,19 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
           <MoreOptionsIcon />
         </button>
       </div>
-      <Editor ref={editorRef} className="editor-surface" initialMarkdown={initialMarkdown} onChange={handleContentChange} />
+      <Editor
+        ref={editorRef}
+        className="editor-surface"
+        initialMarkdown={initialMarkdown}
+        onChange={handleContentChange}
+        // The title rename `<input>` above has `autoFocus` and lives
+        // outside the editor entirely -- without this, focusing it to
+        // rename the title steals DOM focus away from the ProseMirror
+        // view, which Toolbar.tsx's mode-derivation reads as "the user
+        // just stopped editing text" and switches straight to Draw mode.
+        // See Editor.tsx's own `titleEditingActive` prop doc comment.
+        titleEditingActive={titleDraft !== null}
+      />
     </div>
   );
 }

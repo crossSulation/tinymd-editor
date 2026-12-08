@@ -87,6 +87,18 @@ export interface EditorProps {
   /** Called with the serialized markdown whenever the document changes. */
   onChange?: (markdown: string) => void;
   className?: string;
+  /**
+   * True while EditorPage.tsx's own click-to-rename title field is focused
+   * -- forwarded straight through to Toolbar.tsx's mode-derivation to
+   * prevent the exact same falling-edge bug SearchBar's own input already
+   * needed a fix for: the title `<input>` has `autoFocus` and lives outside
+   * the ProseMirror view entirely, so renaming the title steals DOM focus
+   * away from it the instant the input renders -- which Toolbar otherwise
+   * reads as "the user just stopped editing text," switching straight to
+   * Draw mode out from under someone who was simply renaming the document.
+   * Confirmed directly as a real, reported bug, not theoretical.
+   */
+  titleEditingActive?: boolean;
 }
 
 // The one imperative entry point this otherwise-plain-props component
@@ -144,7 +156,7 @@ export interface EditorHandle {
 // Crepe's prebuilt UI relies on several :hover-revealed affordances, which
 // have no equivalent on touch). See Claude.md for why and what's reused.
 export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
-  { initialMarkdown = "", placeholder = "Start typing...", onChange, className },
+  { initialMarkdown = "", placeholder = "Start typing...", onChange, className, titleEditingActive },
   ref,
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -584,6 +596,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           // Also gated on penEngineLoaded -- see that state's own doc comment.
           drawDisabled={(isVirtualized ? !anyChunkMounted : !editor) || !penEngineLoaded}
           searchOpen={searchOpen}
+          titleEditingActive={titleEditingActive}
         />
       )}
       {mermaidEditRequest && (

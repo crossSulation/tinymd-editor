@@ -176,6 +176,22 @@ export interface ToolbarProps {
    * should show," not this toolbar too.
    */
   searchOpen?: boolean;
+  /**
+   * True while EditorPage.tsx's own click-to-rename title field is focused
+   * (Editor.tsx's own `titleEditingActive` prop, forwarded through). Unlike
+   * `searchOpen` above, this does NOT force the toolbar hidden -- the title
+   * input lives in the page header, a different screen region that never
+   * overlaps the toolbar, so there's no reason to hide it. It only needs to
+   * count toward `textEditingActive` below: the title input also has
+   * `autoFocus` and also lives outside the ProseMirror view, so renaming
+   * the title steals DOM focus away from it the same way focusing Search's
+   * own input does -- without this, that falling edge reads as "the user
+   * just stopped editing text," switching straight to Draw mode out from
+   * under someone who was simply renaming the document (confirmed directly
+   * as a real, reported bug, the same class `searchOpen` itself already
+   * had to be fixed for).
+   */
+  titleEditingActive?: boolean;
 }
 
 interface ToolbarItem {
@@ -290,6 +306,7 @@ export function Toolbar({
   onOpenMermaidEditor,
   onOpenCodeEditor,
   searchOpen,
+  titleEditingActive,
 }: ToolbarProps) {
   const view = editor?.ctx.get(editorViewCtx) ?? null;
   const schema = editor?.ctx.get(schemaCtx) ?? null;
@@ -353,7 +370,7 @@ export function Toolbar({
   // Search. Fixed by having `searchOpen` itself count as "still editing
   // text" for as long as the bar is open, same as `activeGroupKey` already
   // does for its own deliberately-blurred panels.
-  const textEditingActive = hasFocus || activeGroupKey !== null || selectedBlockType !== null || !!searchOpen;
+  const textEditingActive = hasFocus || activeGroupKey !== null || selectedBlockType !== null || !!searchOpen || !!titleEditingActive;
 
   // Mode starts in Text (opening a document should land you ready to
   // edit, not staring at pen tools) and only becomes Draw on the FALLING
