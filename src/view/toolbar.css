@@ -441,11 +441,11 @@
   color: #1d4ed8;
 }
 
-/* Contextual bar shown when an image/video/audio node is selected (see
-   Toolbar.tsx's selectedMediaType) -- replaces .toolbar-row, not appended to
-   it, same as a group panel does; just not inside .toolbar-group-panel since
-   it's driven by selection state, not an explicit open/close toggle. */
-.toolbar-media-row {
+/* Contextual bar shown when any block is selected (see Toolbar.tsx's
+   selectedBlockType) -- replaces .toolbar-row, not appended to it, same as a
+   group panel does; just not inside .toolbar-group-panel since it's driven
+   by selection state, not an explicit open/close toggle. */
+.toolbar-block-row {
   justify-content: center;
 }
 

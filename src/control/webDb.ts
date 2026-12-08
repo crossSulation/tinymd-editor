@@ -1,4 +1,4 @@
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 import type { DocSummary, LoadedDoc, StorageInfo } from "./sqlite.worker";
 
 // Thin request/response bridge to sqlite.worker.ts, where the actual SQLite
@@ -67,7 +67,7 @@ export function loadDoc(docId: string): Promise<LoadedDoc | null> {
   return call({ type: "loadDoc", docId });
 }
 
-export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Promise<void> {
+export function saveDoc(docId: string, meta: DocumentMeta, blocks: MarkdownBlock[]): Promise<void> {
   return call({ type: "saveDoc", docId, meta, blocks });
 }
 

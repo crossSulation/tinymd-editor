@@ -55,10 +55,10 @@
    toolbar) was actually showing -- wasting ~68px of vertical content space
    any time the keyboard was closed (reading/scrolling, Draw mode, where the
    toolbar never renders at all). Known, accepted narrowing: Toolbar.tsx can
-   also show without the keyboard open (a selected image/video/audio node,
-   or an explicitly opened group panel) -- those rarer cases don't get this
-   reserved clearance, since Toolbar's own activeGroup/selectedMediaType
-   state isn't exposed outside that component to gate on here too. */
+   also show without the keyboard open (a selected block, or an explicitly
+   opened group panel) -- those rarer cases don't get this reserved
+   clearance, since Toolbar's own activeGroup/selectedBlockType state isn't
+   exposed outside that component to gate on here too. */
 .editor-mount[data-keyboard-open] {
   padding-bottom: calc(44px + 1.5rem);
 }
@@ -361,6 +361,27 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #6b7280;
+}
+
+/* Overrides prosemirror-view's own bundled default (a bare 2px outline,
+   confirmed directly in node_modules/prosemirror-view/style/prosemirror.css)
+   for every NodeSelection -- blockSelect.ts's long-press can now put this on
+   ANY top-level block (not just the image/video/audio/code-block cases that
+   already produced one before), and a thin outline alone reads as easy to
+   miss on a block spanning several lines (a list, a table, a multi-line
+   blockquote). Padding gives the glow room to sit outside the block's own
+   content instead of overlapping it; the box-shadow (a soft colored ring
+   plus a drop shadow) is the actual "more conspicuous" signal an outline
+   alone doesn't provide. page-break's own more specific override below
+   layers its own outline color/offset on top of this -- it still also picks
+   up this rule's padding/box-shadow, since a more specific selector only
+   overrides the properties it actually sets. */
+.ProseMirror-selectednode {
+  outline: 2px solid #8cf;
+  padding: 5px;
+  box-shadow:
+    0 0 0 4px rgba(136, 204, 255, 0.35),
+    0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
 .page-break-node.ProseMirror-selectednode {

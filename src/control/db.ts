@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 import type { DocSummary, LoadedDoc, StorageInfo } from "./sqlite.worker";
 import * as tauriDb from "./tauriDb";
 import * as webDb from "./webDb";
@@ -30,7 +30,7 @@ export function loadDoc(docId: string): Promise<LoadedDoc | null> {
   return backend.loadDoc(docId);
 }
 
-export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Promise<void> {
+export function saveDoc(docId: string, meta: DocumentMeta, blocks: MarkdownBlock[]): Promise<void> {
   return backend.saveDoc(docId, meta, blocks);
 }
 

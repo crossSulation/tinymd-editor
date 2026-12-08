@@ -16,7 +16,7 @@
    source) whenever ProseMirror's selection is a NodeSelection pointing at
    this code block -- reached via codeBlockLongPress.ts's long-press
    gesture, since an ordinary tap never can (see Toolbar.tsx's own
-   selectedMediaType entry). A visible highlight here is the only feedback
+   selectedBlockType entry). A visible highlight here is the only feedback
    the user gets that their long-press registered at all. */
 .milkdown .milkdown-code-block.selected {
   outline: 2px solid #1976d2;

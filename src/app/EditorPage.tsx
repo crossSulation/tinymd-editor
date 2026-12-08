@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Editor } from "../view";
 import type { EditorHandle } from "../view";
 import { joinBlocksIntoMarkdown, splitMarkdownIntoBlocks, touch } from "../model";
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 import { createDebouncedSave, loadDoc, saveDoc } from "../control";
 import "./editor-page.css";
 
@@ -117,6 +117,12 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
   // edit without having touched the real, saved value at all.
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const markdownRef = useRef("");
+  // The document's current block list -- content AND each block's stable id
+  // (F-7.2). Carried forward across edits (seeded from `doc.blocks` on load,
+  // updated by every splitMarkdownIntoBlocks call in handleContentChange) so
+  // that function can match new blocks against it rather than minting a
+  // fresh id for every block on every keystroke.
+  const blocksRef = useRef<MarkdownBlock[]>([]);
   const saveRef = useRef<ReturnType<typeof createDebouncedSave> | null>(null);
   // TODO.md item 1 -- find/replace lives entirely inside Editor.tsx itself;
   // this ref is the one cross-layer call needed to open it from the header's
@@ -144,6 +150,7 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
 
       const markdown = joinBlocksIntoMarkdown(doc.blocks);
       markdownRef.current = markdown;
+      blocksRef.current = doc.blocks;
       saveRef.current = createDebouncedSave(docId);
       metaRef.current = doc.meta;
       setMeta(doc.meta);
@@ -209,7 +216,9 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
     const next = touch(metaRef.current);
     metaRef.current = next;
     setMeta(next);
-    saveRef.current?.(next, splitMarkdownIntoBlocks(markdown));
+    const blocks = splitMarkdownIntoBlocks(markdown, blocksRef.current);
+    blocksRef.current = blocks;
+    saveRef.current?.(next, blocks);
   }
 
   function startRenaming() {
@@ -260,7 +269,11 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
     const next = touch({ ...metaRef.current, title });
     metaRef.current = next;
     setMeta(next);
-    await saveDoc(docId, next, splitMarkdownIntoBlocks(markdownRef.current));
+    // Reuses blocksRef.current directly rather than re-splitting
+    // markdownRef.current -- a rename never touches document content, so
+    // the already-current block list (with its already-stable ids) is
+    // exactly what should be re-saved alongside the new title.
+    await saveDoc(docId, next, blocksRef.current);
     onRenamed(docId, title);
   }
 

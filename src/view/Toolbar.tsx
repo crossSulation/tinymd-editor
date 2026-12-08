@@ -314,18 +314,24 @@ export function Toolbar({
   }, [keyboardInset]);
 
   // Computed here (not after schema/editor are confirmed non-null below)
-  // since it only needs `state`/`schema`, both already optional-chained --
-  // `effectiveMode` needs this before the early-return, and a NodeSelection
-  // on an image/video/audio/code_block counts as "text editing" the same
-  // as DOM focus does (see `textEditingActive` below), even though it alone
-  // doesn't require the editor to currently have DOM focus.
-  const mediaSelection = state?.selection instanceof NodeSelection ? state.selection : null;
-  const selectedMediaType =
-    mediaSelection &&
-    schema &&
-    [schema.nodes.image, schema.nodes.video, schema.nodes.audio, schema.nodes.code_block, schema.nodes.page_break].includes(mediaSelection.node.type)
-      ? mediaSelection.node.type
-      : null;
+  // since it only needs `state`, already optional-chained -- `effectiveMode`
+  // needs this before the early-return, and a NodeSelection on any block
+  // counts as "text editing" the same as DOM focus does (see
+  // `textEditingActive` below), even though it alone doesn't require the
+  // editor to currently have DOM focus.
+  //
+  // Previously narrowed to a specific whitelist of node types (image/video/
+  // audio/code_block/page_break -- the only ones any gesture could actually
+  // put a NodeSelection on before blockSelect.ts existed). Widened to ANY
+  // selected node now that blockSelect.ts's long-press can select any
+  // top-level block (paragraph, heading, list, table, blockquote, hr, etc.)
+  // -- without this widening, selecting one of those would silently show
+  // nothing useful at all (selectedBlockType === null, same as no selection),
+  // a dead end for the exact gesture that's supposed to surface block-level
+  // actions. Delete already works generically regardless of node type (see
+  // deleteSelectedBlock below); Preview stays image-only.
+  const blockSelection = state?.selection instanceof NodeSelection ? state.selection : null;
+  const selectedBlockType = blockSelection?.node.type ?? null;
 
   // No manual Text/Draw toggle -- "something that needs text-editing UI is
   // actually happening right now": the editor has DOM focus (typing, or a
@@ -347,7 +353,7 @@ export function Toolbar({
   // Search. Fixed by having `searchOpen` itself count as "still editing
   // text" for as long as the bar is open, same as `activeGroupKey` already
   // does for its own deliberately-blurred panels.
-  const textEditingActive = hasFocus || activeGroupKey !== null || selectedMediaType !== null || !!searchOpen;
+  const textEditingActive = hasFocus || activeGroupKey !== null || selectedBlockType !== null || !!searchOpen;
 
   // Mode starts in Text (opening a document should land you ready to
   // edit, not staring at pen tools) and only becomes Draw on the FALLING
@@ -745,21 +751,24 @@ export function Toolbar({
   // keyboard -- so unlike every other toolbar state, this has to be its own
   // extra `visible` condition, not just riding on keyboardInset > 0. Takes
   // priority over the default row but not over an explicitly opened group
-  // panel (selecting media while a panel happens to be open is not a normal
-  // flow, but if it occurs, the panel the user deliberately opened wins).
+  // panel (selecting a block while a panel happens to be open is not a
+  // normal flow, but if it occurs, the panel the user deliberately opened
+  // wins).
   //
-  // `code_block` rides this exact same mechanism (same contextual bar,
-  // Delete only -- no Preview, same as video/audio below) even though it
-  // reaches a NodeSelection a completely different way: a code block has
-  // its own embedded CodeMirror NodeView whose `stopEvent()` always returns
-  // `true` (confirmed directly against @milkdown/components' source),
-  // meaning an ordinary tap can never produce a NodeSelection on it the
-  // way tapping an atom image/video/audio node already does -- there was
-  // no way to select, and therefore no way to delete, a code block at all
-  // before this. codeBlockLongPress.ts's long-press gesture is what
-  // produces the NodeSelection here; this file doesn't need to know how.
-  // (`mediaSelection`/`selectedMediaType` themselves are computed earlier,
-  // above the early-return, since `effectiveMode` needs them too.)
+  // Every OTHER block type (paragraph, heading, list, table, blockquote,
+  // hr, code_block, page_break, ...) reaches this same contextual row via
+  // blockSelect.ts's generic long-press instead -- a plain tap can't
+  // produce a NodeSelection on them (it places a text cursor, so typing
+  // keeps working), and code_block specifically has its own embedded
+  // CodeMirror NodeView whose `stopEvent()` always returns `true`
+  // (confirmed directly against @milkdown/components' source), meaning no
+  // ordinary tap reaches it at all regardless -- codeBlockLongPress.ts's
+  // own dedicated long-press (kept separate from blockSelect.ts, see that
+  // file's own comment for why) produces the NodeSelection there instead.
+  // This file doesn't need to know which mechanism produced a given
+  // selection, only that one exists. (`blockSelection`/`selectedBlockType`
+  // themselves are computed earlier, above the early-return, since
+  // `effectiveMode` needs them too.)
 
   const openGroup = (key: string) => {
     setPanelHeight(keyboardInset > 0 ? keyboardInset : lastKeyboardHeightRef.current);
@@ -772,7 +781,9 @@ export function Toolbar({
     view.focus();
   };
 
-  const deleteSelectedMedia = () => {
+  // Works generically regardless of the selected node's type -- deleteSelection()
+  // just removes whatever the current selection spans.
+  const deleteSelectedBlock = () => {
     view.dispatch(view.state.tr.deleteSelection());
   };
 
@@ -785,7 +796,7 @@ export function Toolbar({
   // uses), not `drawModeRow` -- the user is still actively editing text
   // (code), DrawLayer must stay inactive, there's just nothing useful for
   // THIS toolbar to show for it.
-  const showRichContent = !searchOpen && effectiveMode === "text" && !toolbarSuppressed && (keyboardInset > 0 || activeGroup !== null || selectedMediaType !== null);
+  const showRichContent = !searchOpen && effectiveMode === "text" && !toolbarSuppressed && (keyboardInset > 0 || activeGroup !== null || selectedBlockType !== null);
   const hiddenRow = <div className="toolbar-row" style={{ display: "none" }} />;
 
   return (
@@ -813,23 +824,23 @@ export function Toolbar({
             ))}
           </div>
         </div>
-      ) : selectedMediaType ? (
-        // Contextual bar for a selected image/video/audio node (see
-        // mediaSelection above) -- not one of the icon-grid groups above,
-        // since it's driven by selection state rather than an explicit
-        // tap-to-open trigger, and Preview isn't a document-mutating
-        // ProseMirror command the way every other toolbar action is (it
-        // just opens the lightbox overlay below), so it doesn't fit
+      ) : selectedBlockType ? (
+        // Contextual "block options" row for a selected block of ANY type
+        // (see blockSelection above) -- not one of the icon-grid groups
+        // above, since it's driven by selection state rather than an
+        // explicit tap-to-open trigger, and Preview isn't a document-
+        // mutating ProseMirror command the way every other toolbar action
+        // is (it just opens the lightbox overlay below), so it doesn't fit
         // ToolbarItem/ToolbarItemButton's command-based model either.
-        <div className="toolbar-row toolbar-media-row">
-          {selectedMediaType === schema.nodes.image && (
+        <div className="toolbar-row toolbar-block-row">
+          {selectedBlockType === schema.nodes.image && (
             <button
               type="button"
               className="toolbar-button"
               title="Preview image"
               aria-label="Preview image"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setPreviewSrc(mediaSelection!.node.attrs.src)}
+              onClick={() => setPreviewSrc(blockSelection!.node.attrs.src)}
             >
               👁
             </button>
@@ -847,7 +858,7 @@ export function Toolbar({
             title="Delete"
             aria-label="Delete"
             onMouseDown={(event) => event.preventDefault()}
-            onClick={deleteSelectedMedia}
+            onClick={deleteSelectedBlock}
           >
             🗑
           </button>

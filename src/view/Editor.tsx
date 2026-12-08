@@ -1,10 +1,11 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Editor as MilkdownEditor, schemaCtx, editorViewCtx, serializerCtx } from "@milkdown/kit/core";
-import type { Transaction } from "@milkdown/kit/prose/state";
+import { NodeSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { isTauriAndroid } from "./platform";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/tables/style/tables.css";
 import { buildMilkdownEditor } from "./createMilkdownEditor";
+import { replaceSelectedBlockContent, insertBlockContentAfterSelected } from "./blockContent";
 import { createCommands, type EditorCommands } from "./commands";
 import { Toolbar } from "./Toolbar";
 import { SlashMenu } from "./SlashMenu";
@@ -99,6 +100,44 @@ export interface EditorProps {
 // react to -- it only ever needs to ask Editor to open it.
 export interface EditorHandle {
   openSearch: () => void;
+  /**
+   * The index (among top-level blocks, same order splitMarkdownIntoBlocks
+   * produces) of the block currently selected as a whole (via blockSelect.ts's
+   * long-press, or any other path that produces a NodeSelection -- an image/
+   * video/audio/code block tapped the ordinary way counts too) -- null for a
+   * plain text cursor, an empty selection, or no editor yet. This is what an
+   * app-level caller resolves against its own block-id list (see
+   * EditorPage.tsx's blocksRef) to address a specific persisted block, e.g.
+   * for an AI agent integration via the F-8.5 block command interface.
+   *
+   * Single-instance path only -- for a virtualized document `editor` is
+   * whichever chunk currently has focus, and `$from.index(0)` there would be
+   * a position local to THAT CHUNK's own small document, not the whole
+   * document's block list; returning null rather than a number that would
+   * silently mean the wrong thing is the deliberate choice here, same as
+   * several other features in this codebase narrow to the single-instance
+   * path first (see Claude.md's Search entry, same shape of gap).
+   */
+  getSelectedBlockIndex: () => number | null;
+  /**
+   * Replaces whatever is currently selected as a whole block (see
+   * getSelectedBlockIndex) with the result of parsing `markdown` as fresh
+   * content -- e.g. an AI agent's translated/rewritten version of that
+   * block. Returns false (no-op) if nothing is currently selected as a
+   * whole block, or `markdown` doesn't parse to anything. See
+   * blockContent.ts's own header comment for why this (not
+   * blockCommands.ts's replaceBlock) is the right call while this document
+   * is open in this editor.
+   */
+  replaceSelectedBlock: (markdown: string) => boolean;
+  /**
+   * Inserts the result of parsing `markdown` as a fresh block immediately
+   * after whatever is currently selected, leaving that block itself
+   * untouched -- e.g. an AI agent inserting a generated summary next to the
+   * block it summarizes. Same return/availability contract as
+   * replaceSelectedBlock above.
+   */
+  insertBlockAfterSelected: (markdown: string) => boolean;
 }
 
 // Custom mobile-first editor built directly on @milkdown/kit (no Crepe --
@@ -274,6 +313,20 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           virtualizedControllerRef.current?.focusChunkForPage(virtualizedPage?.index ?? 0);
         }
         setSearchOpen(true);
+      },
+      getSelectedBlockIndex: () => {
+        if (isVirtualized || !editor) return null;
+        const { selection } = editor.ctx.get(editorViewCtx).state;
+        if (!(selection instanceof NodeSelection)) return null;
+        return selection.$from.index(0);
+      },
+      replaceSelectedBlock: (markdown: string) => {
+        if (isVirtualized || !editor) return false;
+        return replaceSelectedBlockContent(editor.ctx, markdown);
+      },
+      insertBlockAfterSelected: (markdown: string) => {
+        if (isVirtualized || !editor) return false;
+        return insertBlockContentAfterSelected(editor.ctx, markdown);
       },
     }),
     [isVirtualized, editor, virtualizedPage],

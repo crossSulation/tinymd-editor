@@ -67,7 +67,7 @@ export const pageBreakRemark = $remark("page-break", () => {
 // it uses the same "long-press (or tap, since it's a real block with
 // visible chrome) + Toolbar's contextual Delete row" pattern already
 // established for code_block/image/video/audio (see codeBlockLongPress.ts/
-// Toolbar.tsx's selectedMediaType).
+// Toolbar.tsx's selectedBlockType).
 export const pageBreakNodeSchema = $nodeSchema("page_break", () => ({
   group: "block",
   atom: true,

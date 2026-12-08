@@ -37,7 +37,7 @@ export function resolveCodeBlockPos(view: EditorView, domNode: HTMLElement): num
 // through that same internal dispatch -- ever see it. There is no "tap in
 // the right spot" way to select a code block as a whole node (a
 // `NodeSelection`) the way tapping an image/video/audio node already does
-// (see Toolbar.tsx's `selectedMediaType`) -- confirmed directly by reading
+// (see Toolbar.tsx's `selectedBlockType`) -- confirmed directly by reading
 // the NodeView source, not assumed from the symptom alone.
 //
 // A long-press (the standard mobile convention for "select this whole
@@ -123,7 +123,7 @@ export function createCodeBlockLongPressPlugin() {
               // the selection then stays a NodeSelection indefinitely. Safe
               // to do unconditionally (not just for the never-focused case):
               // Toolbar.tsx's own mode derivation keeps `textEditingActive`
-              // true via `selectedMediaType` regardless of DOM focus once a
+              // true via `selectedBlockType` regardless of DOM focus once a
               // code_block is selected, so this doesn't drop back to Draw
               // mode or hide the contextual Delete/Edit-diagram bar.
               (document.activeElement as HTMLElement | null)?.blur();

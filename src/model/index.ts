@@ -4,4 +4,5 @@
 // persistence (see Claude.md).
 export type { CustomProperty, CustomPropertyType, DocumentMeta } from "./document";
 export { createDocumentMeta, touch } from "./document";
+export type { MarkdownBlock } from "./blocks";
 export { joinBlocksIntoMarkdown, splitMarkdownIntoBlocks } from "./blocks";

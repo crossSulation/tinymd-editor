@@ -1,5 +1,5 @@
 import Database from "@tauri-apps/plugin-sql";
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 import type { DocSummary, LoadedDoc, StorageInfo } from "./sqlite.worker";
 
 // Native SQLite backend for the Tauri/Android build, via @tauri-apps/plugin-sql
@@ -52,6 +52,16 @@ async function migrateDeletedAtColumn(db: Database): Promise<void> {
   }
 }
 
+// Stable block IDs (F-7.2) -- see sqlite.worker.ts's own migrateBlockIdColumn
+// for the full reasoning; mirrored here same as every other migration pair
+// in this file.
+async function migrateBlockIdColumn(db: Database): Promise<void> {
+  const cols = await db.select<{ name: string }[]>("PRAGMA table_info(blocks);");
+  if (!cols.some((c) => c.name === "block_id")) {
+    await db.execute("ALTER TABLE blocks ADD COLUMN block_id TEXT;");
+  }
+}
+
 let dbPromise: Promise<Database> | null = null;
 
 function openDb(): Promise<Database> {
@@ -76,11 +86,13 @@ function openDb(): Promise<Database> {
           doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
           position INTEGER NOT NULL,
           content TEXT NOT NULL DEFAULT '',
+          block_id TEXT,
           PRIMARY KEY (doc_id, position)
         );
       `);
       await migrateParentIdColumn(db);
       await migrateDeletedAtColumn(db);
+      await migrateBlockIdColumn(db);
       return db;
     });
   }
@@ -160,20 +172,22 @@ export function loadDoc(docId: string): Promise<LoadedDoc | null> {
 
     if (docRows.length === 0) return null;
 
-    const blockRows = await db.select<{ content: string }[]>(
-      "SELECT content FROM blocks WHERE doc_id = $1 ORDER BY position;",
+    const blockRows = await db.select<{ content: string; block_id: string | null }[]>(
+      "SELECT content, block_id FROM blocks WHERE doc_id = $1 ORDER BY position;",
       [docId],
     );
 
     return {
       meta: rowToMeta(docRows[0]!),
-      blocks: blockRows.map((r) => r.content),
+      // See sqlite.worker.ts's own loadDoc for why a missing block_id is
+      // backfilled here rather than via a separate data migration.
+      blocks: blockRows.map((r) => ({ id: r.block_id ?? crypto.randomUUID(), content: r.content })),
       parentId: (docRows[0]!.parent_id as string | null) ?? null,
     };
   });
 }
 
-export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Promise<void> {
+export function saveDoc(docId: string, meta: DocumentMeta, blocks: MarkdownBlock[]): Promise<void> {
   return enqueue(async () => {
     const db = await openDb();
 
@@ -207,10 +221,10 @@ export function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Pr
 
     await db.execute("DELETE FROM blocks WHERE doc_id = $1;", [docId]);
 
-    for (const [position, content] of blocks.entries()) {
+    for (const [position, { id, content }] of blocks.entries()) {
       await db.execute(
-        "INSERT INTO blocks (doc_id, position, content) VALUES ($1, $2, $3);",
-        [docId, position, content],
+        "INSERT INTO blocks (doc_id, position, content, block_id) VALUES ($1, $2, $3, $4);",
+        [docId, position, content, id],
       );
     }
   });

@@ -1,10 +1,10 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import type { Database } from "@sqlite.org/sqlite-wasm";
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 
 export interface LoadedDoc {
   meta: DocumentMeta;
-  blocks: string[];
+  blocks: MarkdownBlock[];
   parentId: string | null;
 }
 
@@ -28,7 +28,7 @@ type WorkerRequest =
   | { id: number; type: "listTrash" }
   | { id: number; type: "createDoc"; parentId: string | null }
   | { id: number; type: "loadDoc"; docId: string }
-  | { id: number; type: "saveDoc"; docId: string; meta: DocumentMeta; blocks: string[] }
+  | { id: number; type: "saveDoc"; docId: string; meta: DocumentMeta; blocks: MarkdownBlock[] }
   | { id: number; type: "deleteDoc"; docId: string }
   | { id: number; type: "permanentlyDeleteDoc"; docId: string };
 
@@ -65,6 +65,17 @@ function migrateDeletedAtColumn(db: Database) {
   }
 }
 
+// Stable block IDs (F-7.2) -- same ALTER-TABLE-if-missing shape as the two
+// migrations above. A pre-existing row's `block_id` comes back NULL; loadDoc
+// (below) backfills one lazily rather than needing a data migration here,
+// since every save already rewrites every block row from scratch regardless.
+function migrateBlockIdColumn(db: Database) {
+  const cols = db.exec({ sql: "PRAGMA table_info(blocks);", rowMode: "object", returnValue: "resultRows" }) as unknown as { name: string }[];
+  if (!cols.some((c) => c.name === "block_id")) {
+    db.exec("ALTER TABLE blocks ADD COLUMN block_id TEXT;");
+  }
+}
+
 let dbPromise: Promise<{ db: Database; persistent: boolean }> | null = null;
 
 function openDb() {
@@ -92,11 +103,13 @@ function openDb() {
           doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
           position INTEGER NOT NULL,
           content TEXT NOT NULL DEFAULT '',
+          block_id TEXT,
           PRIMARY KEY (doc_id, position)
         );
       `);
       migrateParentIdColumn(db);
       migrateDeletedAtColumn(db);
+      migrateBlockIdColumn(db);
 
       if (!persistent) {
         console.warn(
@@ -186,20 +199,25 @@ async function loadDoc(docId: string): Promise<LoadedDoc | null> {
   if (docRows.length === 0) return null;
 
   const blockRows = db.exec({
-    sql: "SELECT content FROM blocks WHERE doc_id = ? ORDER BY position;",
+    sql: "SELECT content, block_id FROM blocks WHERE doc_id = ? ORDER BY position;",
     bind: [docId],
     rowMode: "object",
     returnValue: "resultRows",
-  }) as unknown as { content: string }[];
+  }) as unknown as { content: string; block_id: string | null }[];
 
   return {
     meta: rowToMeta(docRows[0]!),
-    blocks: blockRows.map((r) => r.content),
+    // A row from before migrateBlockIdColumn ran has `block_id === null` --
+    // backfilled here (not in the migration itself) since every save
+    // already rewrites every block row from scratch, so there's no
+    // separate data-migration step needed; the fresh id is persisted the
+    // next time this doc saves.
+    blocks: blockRows.map((r) => ({ id: r.block_id ?? crypto.randomUUID(), content: r.content })),
     parentId: (docRows[0]!.parent_id as string | null) ?? null,
   };
 }
 
-async function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Promise<void> {
+async function saveDoc(docId: string, meta: DocumentMeta, blocks: MarkdownBlock[]): Promise<void> {
   const { db } = await openDb();
 
   db.transaction((tx) => {
@@ -227,10 +245,10 @@ async function saveDoc(docId: string, meta: DocumentMeta, blocks: string[]): Pro
 
     tx.exec({ sql: "DELETE FROM blocks WHERE doc_id = ?;", bind: [docId] });
 
-    blocks.forEach((content, position) => {
+    blocks.forEach(({ id, content }, position) => {
       tx.exec({
-        sql: "INSERT INTO blocks (doc_id, position, content) VALUES (?, ?, ?);",
-        bind: [docId, position, content],
+        sql: "INSERT INTO blocks (doc_id, position, content, block_id) VALUES (?, ?, ?, ?);",
+        bind: [docId, position, content, id],
       });
     });
   });

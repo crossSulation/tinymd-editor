@@ -1,8 +1,8 @@
-import type { DocumentMeta } from "../model";
+import type { DocumentMeta, MarkdownBlock } from "../model";
 import { saveDoc } from "./db";
 
 export interface DebouncedSave {
-  (meta: DocumentMeta, blocks: string[]): void;
+  (meta: DocumentMeta, blocks: MarkdownBlock[]): void;
   /**
    * Immediately performs the pending scheduled save (if any), bypassing the
    * debounce delay -- a no-op if nothing is pending. Needed because a plain
@@ -24,7 +24,7 @@ export interface DebouncedSave {
 // SQLite write after a short quiet period, instead of writing on every change.
 export function createDebouncedSave(docId: string, delayMs = 800): DebouncedSave {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let pending: { meta: DocumentMeta; blocks: string[] } | null = null;
+  let pending: { meta: DocumentMeta; blocks: MarkdownBlock[] } | null = null;
 
   function commit() {
     timer = null;
@@ -33,7 +33,7 @@ export function createDebouncedSave(docId: string, delayMs = 800): DebouncedSave
     if (toSave) void saveDoc(docId, toSave.meta, toSave.blocks);
   }
 
-  const scheduleSave = ((meta: DocumentMeta, blocks: string[]) => {
+  const scheduleSave = ((meta: DocumentMeta, blocks: MarkdownBlock[]) => {
     pending = { meta, blocks };
     if (timer) clearTimeout(timer);
     timer = setTimeout(commit, delayMs);

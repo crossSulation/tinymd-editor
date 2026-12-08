@@ -21,6 +21,7 @@ import { createPlaceholderPlugin } from "./placeholder";
 import { createClickPastEndPlugin } from "./clickPastEnd";
 import { createCodeBlockExitKeymap } from "./codeBlockExitKeymap";
 import { createCodeBlockLongPressPlugin } from "./codeBlockLongPress";
+import { createBlockSelectPlugin } from "./blockSelect";
 import { scheduleCodeBlockEditButtons } from "./codeBlockEditButton";
 import type { CodeBlockEditRequest } from "./codeBlockEdit";
 import { codeWrapCompartment, wrapExtension } from "./codeBlockWrap";
@@ -260,6 +261,7 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
     .use(createPlaceholderPlugin(placeholder))
     .use(createClickPastEndPlugin())
     .use(createCodeBlockLongPressPlugin())
+    .use(createBlockSelectPlugin())
     .use(createTableCosmeticsPlugin())
     .use(searchPlugin);
 }

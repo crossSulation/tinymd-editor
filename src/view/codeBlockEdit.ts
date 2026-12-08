@@ -9,7 +9,7 @@ import { addBlockTypeCommand, clearTextInCurrentBlockCommand, codeBlockSchema } 
 // new block at the current cursor", otherwise it's the exact position/
 // size of the existing code_block node being edited (captured from its
 // NodeSelection at the moment "Edit" was pressed -- see Toolbar.tsx's
-// selectedMediaType handling).
+// selectedBlockType handling).
 export interface CodeBlockEditRequest {
   language: string;
   initialSource: string;
@@ -30,7 +30,7 @@ export interface CodeBlockEditRequest {
 //   text afterward.
 // - Replacement uses a direct `tr.replaceWith`, safe because the exact
 //   position/size being replaced is already known precisely (same as
-//   Toolbar.tsx's own `deleteSelectedMedia`).
+//   Toolbar.tsx's own `deleteSelectedBlock`).
 // - Both move the selection to just past the block and let the caller
 //   blur/focus as needed, rather than leaving it inside -- a real bug
 //   found via CDP (see UX_PLAN.md's Phase 6 entry): leaving the selection
