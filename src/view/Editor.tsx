@@ -403,7 +403,17 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           are (`editor && commands`) -- nothing to search against yet
           during either path's own brief startup window. */}
       {searchOpen && editor && <SearchBar editor={editor} onClose={() => setSearchOpen(false)} />}
-      {isVirtualized && virtualizedPage && virtualizedPage.total > 1 && (
+      {/* Hidden while `pagingMode` is active -- this bar's own "page" (a
+          heading-split chunk) and PagingLayer's own "page" (whatever
+          currently fits the viewport) are deliberately different concepts
+          with no relationship to each other (see PagingLayer.tsx's own top
+          comment), so showing both at once on a large virtualized document
+          could show two disagreeing "Page N / Total" numbers for what
+          looks like the same thing -- confirmed as a real, confusing
+          mismatch, not just a theoretical overlap. PagingLayer's own
+          prev/next scroll-snap already covers page-to-page navigation
+          while it's on, so this bar isn't needed then either. */}
+      {!pagingMode && isVirtualized && virtualizedPage && virtualizedPage.total > 1 && (
         <div className="virtualized-page-nav" role="navigation" aria-label="Page navigation">
           <button
             type="button"
