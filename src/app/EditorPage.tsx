@@ -136,6 +136,14 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
   // handleTitleBlur (the one place that decides commit vs. cancel) discards
   // the draft instead of saving it -- see handleTitleKeyDown's own comment.
   const skipRenameCommitRef = useRef(false);
+  // The PREVIOUS document's own flush() promise (see the cleanup below) --
+  // read by this same effect's next run (a new docId, or the SAME one
+  // reopened) so its own loadDoc call waits for that write to actually
+  // land first. A stable ref (not per-effect-run state) is exactly what
+  // makes this work: cleanup for the OLD docId sets it synchronously,
+  // immediately before the NEW effect instance (for whatever docId comes
+  // next) reads it.
+  const pendingFlushRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,6 +153,16 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
     setTitleDraft(null);
 
     void (async () => {
+      // See pendingFlushRef's own comment -- without this, switching away
+      // then immediately back to the same document could read it before
+      // the switch-away's own flush (started in the previous instance's
+      // cleanup below) had actually finished writing, silently loading
+      // stale (pre-flush) content. Confirmed directly as a real,
+      // reproducible bug: create a document, draw, Clear, draw again,
+      // switch to another document, switch back -- the second drawing
+      // could be missing.
+      if (pendingFlushRef.current) await pendingFlushRef.current;
+      if (cancelled) return;
       const doc = await loadDoc(docId);
       if (cancelled || !doc) return;
 
@@ -170,10 +188,16 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
       // write lands -- silently loading stale content. Confirmed directly
       // as a real bug (draw a stroke, immediately go back to the list,
       // immediately reopen the same doc -- the drawing was gone), not
-      // theoretical. Flushing here closes that window for ordinary in-app
-      // navigation; the visibility/pagehide effect below covers the app
-      // being backgrounded/closed instead.
-      saveRef.current?.flush();
+      // theoretical. Flushing here closes the "waiting out the debounce"
+      // window for ordinary in-app navigation; the visibility/pagehide
+      // effect below covers the app being backgrounded/closed instead.
+      //
+      // Stashed in pendingFlushRef (not just fired fire-and-forget) so the
+      // NEXT docId's own effect run can await it -- see that ref's own
+      // comment for the narrower race this closes that flush() alone (an
+      // earlier version of this fix) didn't: starting the write early
+      // isn't the same as it having finished landing.
+      pendingFlushRef.current = saveRef.current?.flush() ?? null;
     };
   }, [docId]);
 
