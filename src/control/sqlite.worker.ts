@@ -1,5 +1,6 @@
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import type { Database } from "@sqlite.org/sqlite-wasm";
+import { v4 as uuidv4 } from "uuid";
 import type { DocumentMeta, MarkdownBlock } from "../model";
 
 export interface LoadedDoc {
@@ -212,7 +213,7 @@ async function loadDoc(docId: string): Promise<LoadedDoc | null> {
     // already rewrites every block row from scratch, so there's no
     // separate data-migration step needed; the fresh id is persisted the
     // next time this doc saves.
-    blocks: blockRows.map((r) => ({ id: r.block_id ?? crypto.randomUUID(), content: r.content })),
+    blocks: blockRows.map((r) => ({ id: r.block_id ?? uuidv4(), content: r.content })),
     parentId: (docRows[0]!.parent_id as string | null) ?? null,
   };
 }

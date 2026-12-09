@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import type { MarkdownBlock } from "../model";
 import { splitMarkdownIntoBlocks, touch } from "../model";
 import { loadDoc, saveDoc } from "./db";
@@ -123,7 +124,7 @@ export async function insertBlock(
   const parsed = parseOneBlock(content);
   if (!parsed) return err("invalid_content", "Inserted content must parse as exactly one markdown block");
 
-  const newBlock: MarkdownBlock = { id: crypto.randomUUID(), content: parsed.content };
+  const newBlock: MarkdownBlock = { id: uuidv4(), content: parsed.content };
   const blocks = computeInsert(doc.blocks, afterBlockId, newBlock);
   if (!blocks) return err("block_not_found", `No block with id "${afterBlockId}" in document "${docId}"`);
 

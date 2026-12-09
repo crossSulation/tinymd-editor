@@ -1,4 +1,5 @@
 import Database from "@tauri-apps/plugin-sql";
+import { v4 as uuidv4 } from "uuid";
 import type { DocumentMeta, MarkdownBlock } from "../model";
 import type { DocSummary, LoadedDoc, StorageInfo } from "./sqlite.worker";
 
@@ -181,7 +182,7 @@ export function loadDoc(docId: string): Promise<LoadedDoc | null> {
       meta: rowToMeta(docRows[0]!),
       // See sqlite.worker.ts's own loadDoc for why a missing block_id is
       // backfilled here rather than via a separate data migration.
-      blocks: blockRows.map((r) => ({ id: r.block_id ?? crypto.randomUUID(), content: r.content })),
+      blocks: blockRows.map((r) => ({ id: r.block_id ?? uuidv4(), content: r.content })),
       parentId: (docRows[0]!.parent_id as string | null) ?? null,
     };
   });

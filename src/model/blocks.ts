@@ -2,6 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import remarkGfm from "remark-gfm";
+import { v4 as uuidv4 } from "uuid";
 import type { Root, RootContent } from "mdast";
 
 // GFM (tables, task lists, strikethrough) matches what Crepe's own schema
@@ -81,7 +82,7 @@ export function splitMarkdownIntoBlocks(markdown: string, previous: MarkdownBloc
     }
   });
 
-  return contents.map((content, i) => ({ id: ids[i] ?? crypto.randomUUID(), content }));
+  return contents.map((content, i) => ({ id: ids[i] ?? uuidv4(), content }));
 }
 
 // Inverse of splitMarkdownIntoBlocks: each block was serialized
