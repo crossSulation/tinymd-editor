@@ -173,17 +173,21 @@
   background: #ffffff;
 }
 
-.mode-header-pen-swatch {
+/* Was a plain colored circle (border-radius: 50%) -- now a distinct filled
+   shape per pen type (PenStyleIcon, Toolbar.tsx), still sized/positioned
+   the same way. */
+.mode-header-pen-icon {
   display: block;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
+  border-radius: 4px;
 }
 
-/* A ring around the swatch itself (not the button background) so the
+/* A ring around the icon itself (not the button background) so the
    selected state stays visible regardless of how light/dark the color is --
-   same technique the design's own ink-color button uses. */
-.mode-header-pen-button[data-active="true"] .mode-header-pen-swatch {
+   same technique the design's own ink-color button uses. Rounded (not
+   circular) to match the icon's own shapes, which are no longer all circles. */
+.mode-header-pen-button[data-active="true"] .mode-header-pen-icon {
   box-shadow: 0 0 0 2px #fff, 0 0 0 3px #1d4ed8;
 }
 

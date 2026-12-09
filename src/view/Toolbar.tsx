@@ -266,6 +266,59 @@ function ToolbarItemButton({
   );
 }
 
+// A distinct filled silhouette per pen TYPE (pen/marker/highlighter/brush),
+// replacing the previous plain colored circle -- the shape itself is what
+// now tells styles apart at a glance, not just color (which multiple
+// presets could plausibly share). Keyed on `style.id` rather than a new
+// PenStyle field, since those ids are already the fixed, known set of
+// presets in PEN_STYLES; falls back to the original plain circle for any
+// id this doesn't recognize, so a future preset added without a matching
+// case here still renders something instead of nothing. Filled with the
+// preset's own color/opacity exactly like the circle did -- this is still
+// the swatch (what color this preset draws), just shaped distinctively,
+// not a separate icon-plus-swatch pair that would need its own contrast
+// handling against four very different preset colors.
+function PenStyleIcon({ style }: { style: PenStyle }) {
+  const fill = style.color;
+  const fillOpacity = style.opacity ?? 1;
+  switch (style.id) {
+    case "pen":
+      // A slim, symmetric nib -- comes to a point at both ends.
+      return (
+        <svg className="mode-header-pen-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <polygon points="12,2 15,8 12,22 9,8" fill={fill} fillOpacity={fillOpacity} />
+        </svg>
+      );
+    case "marker":
+      // A blockier, rounded capsule body -- no taper, narrower than Highlighter's.
+      return (
+        <svg className="mode-header-pen-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="7" y="2" width="10" height="20" rx="3" fill={fill} fillOpacity={fillOpacity} />
+        </svg>
+      );
+    case "highlighter":
+      // A broad, flat chisel tip -- wider and shorter than Marker's capsule.
+      return (
+        <svg className="mode-header-pen-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="6" width="18" height="12" rx="2" fill={fill} fillOpacity={fillOpacity} />
+        </svg>
+      );
+    case "brush":
+      // A teardrop bristle tip -- rounded/wide at the base, fine point at the end.
+      return (
+        <svg className="mode-header-pen-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 2 C17 2 18 9 15 13 C13.5 15.5 13 19 12 22 C11 19 10.5 15.5 9 13 C6 9 7 2 12 2 Z"
+            fill={fill}
+            fillOpacity={fillOpacity}
+          />
+        </svg>
+      );
+    default:
+      return <span className="mode-header-pen-icon" style={{ background: fill, opacity: fillOpacity, borderRadius: "50%" }} />;
+  }
+}
+
 // Bottom toolbar: hidden whenever the keyboard is hidden, visible whenever
 // the keyboard is -- tied to the same keyboardInset signal that positions it
 // (see `visible` below), not to editor focus, since focus and the keyboard's
@@ -457,7 +510,7 @@ export function Toolbar({
             data-active={penStyle.id === style.id || undefined}
             onClick={() => onPenStyleChange(style)}
           >
-            <span className="mode-header-pen-swatch" style={{ background: style.color, opacity: style.opacity ?? 1 }} />
+            <PenStyleIcon style={style} />
           </button>
         ))}
       </div>
