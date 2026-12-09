@@ -29,6 +29,11 @@ function getSvgPathFromStroke(points: number[][]): string {
 // overrides this toward 0 (a real highlighter doesn't taper).
 const DEFAULT_THINNING = 0.6;
 
+// Default centerline smoothing (see PenStyle.streamline's own doc comment)
+// for pen styles that don't specify their own -- today's one shared value
+// every existing preset already used, before Brush's own override.
+const DEFAULT_STREAMLINE = 0.5;
+
 // A modest default -- averaging each point with its immediate neighbor on
 // each side (3 points total). Large enough to measurably reduce genuine
 // hand-tremor/sensor jitter (confirmed via pen-engine's own
@@ -279,7 +284,7 @@ export function computeStrokeOutline(
     size: penStyle.width,
     thinning: penStyle.thinning ?? DEFAULT_THINNING,
     smoothing: 0.5,
-    streamline: 0.5,
+    streamline: penStyle.streamline ?? DEFAULT_STREAMLINE,
     simulatePressure: !usePressure,
     last,
     movingAverageWindow: DEFAULT_MOVING_AVERAGE_WINDOW,

@@ -75,10 +75,38 @@ export interface PenStyle {
    * highlighter's felt tip doesn't taper the way a ballpoint pen does.
    */
   thinning?: number;
+  /**
+   * pen-engine's `streamline` option (see freehandStroke.ts): how much the
+   * stroke's CENTERLINE is smoothed/lagged toward its already-smoothed path
+   * rather than following raw input exactly -- 0 follows input directly
+   * (more responsive, can look slightly jittery), 1 lags heavily (very
+   * smooth, flowing curves, less immediately responsive). Distinct from
+   * `thinning` above: this affects curve smoothness, not stroke WIDTH.
+   * Defaults to 0.5 (today's one shared value for every preset) when
+   * omitted. The Brush preset raises this for a calligraphy-like flowing
+   * feel -- real brush strokes read as smooth curves, not the slightly
+   * scratchy line a lower streamline value gives.
+   */
+  streamline?: number;
 }
 
 export const PEN_STYLES: PenStyle[] = [
   { id: "pen", label: "Pen", color: "#e53935", width: 2.5, thinning: 0.7 },
   { id: "marker", label: "Marker", color: "#1976d2", width: 6, thinning: 0.4 },
   { id: "highlighter", label: "Highlighter", color: "#ffd54f", width: 16, opacity: 0.4, thinning: 0.05 },
+  // thinning=0.88 (much more dramatic than Pen's 0.7) is the actual "brush"
+  // signature -- near-zero width at a fast/light touch, full width at a
+  // slow/heavy one. streamline=0.65 (vs. every other preset's default 0.5)
+  // gives flowing, less-jittery curves, matching real calligraphy-brush
+  // strokes. Deliberately does NOT need its own pressureReferenceSize
+  // override -- measured directly (pen-engine/test/brush_preset_test.mjs)
+  // that the existing shared default (24, originally tuned for Pen/Marker)
+  // already keeps committed width within a reasonable band of the live
+  // preview up to ~750px/s (worst ratio 0.85) while still tapering to the
+  // thin floor at a genuinely fast flick (ratio 0.12 at ~1875px/s) -- a
+  // LARGER reference size was tried and measured WORSE for this preset
+  // (weakens the taper at high speed, the opposite of the desired brush
+  // feel), so 24 was kept rather than assumed to need changing just
+  // because this preset's own size is bigger than Pen/Marker's.
+  { id: "brush", label: "Brush", color: "#212121", width: 11, thinning: 0.88, streamline: 0.65 },
 ];
