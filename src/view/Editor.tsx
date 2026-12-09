@@ -174,7 +174,26 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const [, bumpTick] = useState(0);
   const [mode, setMode] = useState<EditorMode>("text");
   const [penStyle, setPenStyle] = useState<PenStyle>(PEN_STYLES[0]!);
-  const [anchorMode, setAnchorMode] = useState<DrawAnchorMode>("sketch");
+  // "sketch" is the app-wide default (requested directly) EXCEPT on the
+  // virtualized path, where it has no persistence mechanism at all --
+  // confirmed directly, not assumed: capturePoint() tags a "sketch"-mode
+  // point the same way regardless of isVirtualized, but stopDrawing()'s own
+  // virtualized-path branch only ever scans for "pm-chunk"/"pm-chunk-rigid"
+  // points to find which chunk to sync; a "sketch"-kind stroke matches
+  // neither, so syncInkForChunk is never called for it at all. This was
+  // already a known, deliberate scope boundary (seeDrawLayer.tsx's own
+  // sketchPoints entry -- inventing a chunk-independent persistence channel
+  // was judged disproportionate) while "pin" was the default, since a user
+  // had to deliberately opt into Sketch to hit it. Making "sketch" the
+  // GLOBAL default turned that narrow, opt-in gap into silent, 100%
+  // reproducible data loss for every new stroke on every large (virtualized)
+  // document, reported directly after an on-device test on a 707-block
+  // document: every stroke logged `editorRef.current=false` (the
+  // virtualized-path branch) and none ever reached a sync call. "pin" has
+  // full, working persistence on the virtualized path (pm-chunk-rigid), so
+  // defaulting to it there avoids the gap without touching the
+  // single-instance path's own default at all.
+  const [anchorMode, setAnchorMode] = useState<DrawAnchorMode>(isVirtualized ? "pin" : "sketch");
   // UX_PLAN.md Phase 11 -- see `SelectionTool`'s own doc comment.
   const [selectionTool, setSelectionTool] = useState<SelectionTool>("none");
   const [pagingMode, setPagingMode] = useState(true);
