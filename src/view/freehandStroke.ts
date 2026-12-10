@@ -294,35 +294,15 @@ export function computeStrokeOutline(
   return outline;
 }
 
-/**
- * Cheap, uniform-width polyline through 2+ points -- NOT the engine's own
- * tapered outline above, used only for the in-progress stroke's own LIVE
- * preview (DrawLayer.tsx's `handlePointerMove`) to avoid recomputing the
- * full smoothing/outline geometry on every single move, a cost that scales
- * with how many points the stroke has accumulated so far -- confirmed as
- * one of the two real O(n)-per-move costs `SAMPLE_INTERVAL_MS` only
- * amortizes, not eliminates (see DrawLayer.tsx's own comment). Meant to be
- * STROKED (`ctx.lineWidth = penStyle.width`, round caps/joins), not filled
- * -- a materially cheaper primitive than building and filling an outline
- * polygon through the same points. The stroke's TRUE tapered shape is
- * still rendered exactly once, the moment the gesture ends (`stopDrawing`'s
- * own `redrawAll` call, which calls `strokeOutlineToPath2D` above with
- * `last: true`) -- so a Pen/Marker stroke visibly "settles" into its final
- * tapered look right as the pen lifts, a deliberate, user-confirmed
- * tradeoff, not an oversight (Highlighter's own near-zero `thinning` makes
- * this barely perceptible there, since it's already close to
- * uniform-width).
- *
- * Returns null for fewer than 2 points -- a lone point (no movement yet)
- * has no line to stroke; `DrawLayer.tsx` handles that case separately (a
- * small filled dot at the pen's own width), the live-preview analogue of
- * the identical "a single tap should still be visible" fix this file's own
- * `strokeOutlineToPath2D` already documents for the committed case.
- */
-export function buildLivePreviewLine(points: { x: number; y: number }[]): Path2D | null {
-  if (points.length < 2) return null;
-  const path = new Path2D();
-  path.moveTo(points[0]!.x, points[0]!.y);
-  for (let i = 1; i < points.length; i++) path.lineTo(points[i]!.x, points[i]!.y);
-  return path;
-}
+// buildLivePreviewLine (a cheap uniform-width polyline, used instead of
+// the engine's own tapered outline for the in-progress stroke's live
+// preview) was removed: benchmarked directly (pen-engine/test's own
+// live_outline_cost_bench.mjs pattern) at well under 1ms per call even for
+// a 150-point stroke, recomputing the TRUE tapered outline on every move
+// turned out to be cheap enough to afford -- the O(n)-per-move cost this
+// cheap approximation existed to avoid is no longer the bottleneck it was
+// when that tradeoff was made (predating pen-engine's WASM engine and
+// DrawLayer.tsx's later anchor-caching fix). DrawLayer.tsx's live preview
+// now calls `strokeOutlineToPath2D` directly, with `last: false`, so the
+// in-progress stroke always matches exactly what gets committed -- no more
+// "settles into its final shape" jump the instant the pen lifts.

@@ -14,7 +14,7 @@ import type { PenStyle, DrawAnchorMode, SelectionTool } from "./drawTypes";
 import { rectFromCorners, unionRects, boundingBoxOfPoints, pointInRect, pointInPolygon, type CanvasPoint, type SelectionRect } from "./inkSelection";
 import {
   strokeOutlineToSvgPathData,
-  buildLivePreviewLine,
+  strokeOutlineToPath2D,
   beginPenGesture,
   shouldSamplePenGesture,
   addPenGesturePoint,
@@ -1811,41 +1811,30 @@ export function DrawLayer({
     const canvasRect = canvas.getBoundingClientRect();
     addPenGesturePoint(event.clientX - canvasRect.left, event.clientY - canvasRect.top);
 
-    // Cheap uniform-width LIVE PREVIEW, not the engine's own tapered
-    // outline -- see buildLivePreviewLine's own doc comment for why
-    // (recomputing the full smoothing/outline geometry here, every move,
-    // was the second confirmed O(n)-in-stroke-length per-move cost,
-    // alongside the point-resolution one the engine's own buffer fixed).
-    // The stroke's true tapered shape still renders exactly once, via
-    // strokeOutlineToSvgPathData, the instant the gesture ends --
-    // stopDrawing's own commitStrokeToSvg call creates the just-finished
-    // stroke's real `<path>` with `last: true`, so nothing extra is needed
-    // here to produce the final look; this block ONLY ever draws the
-    // in-progress preview.
+    // The TRUE tapered outline, recomputed on every move -- not an
+    // approximation. Benchmarked directly (pen-engine/test's
+    // live_outline_cost_bench.mjs): recomputing the full outline for a
+    // stroke's own accumulated points costs well under 1ms per call even
+    // at 150 points, so the O(n)-per-move cost this used to avoid (via a
+    // cheap uniform-width polyline, see freehandStroke.ts's own removal
+    // note) is no longer the bottleneck it was when that tradeoff was
+    // made -- pen-engine's WASM engine and this file's later anchor-
+    // caching fix (rigidAnchorCoordsRef) both postdate it. Using the SAME
+    // function (`strokeOutlineToPath2D`, `last: false`) the commit path
+    // calls with `last: true` means the live preview always matches
+    // EXACTLY what gets committed -- no more visible "settling" into a
+    // different final shape the instant the pen lifts.
     const points = getPenGestureLivePoints();
     if (points.length === 0) return;
-    ctx.globalAlpha = penStyle.opacity ?? 1;
-    if (points.length === 1) {
-      // A single tap, no movement yet -- no line exists to stroke. A small
-      // filled dot at the pen's own width keeps this consistent with
-      // strokeOutlineToSvgPathData's own "a lone point should still render
-      // something visible" fix for the committed case (see that file), so
-      // the live preview doesn't silently regress it during this phase.
+    const pressures = pressuresRef.current;
+    const pointsWithPressure = pressures ? points.map((p, i) => ({ ...p, pressure: pressures[i] })) : points;
+    const path = strokeOutlineToPath2D(pointsWithPressure, penStyle, false);
+    if (path) {
+      ctx.globalAlpha = penStyle.opacity ?? 1;
       ctx.fillStyle = penStyle.color;
-      ctx.beginPath();
-      ctx.arc(points[0]!.x, points[0]!.y, penStyle.width / 2, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      const path = buildLivePreviewLine(points);
-      if (path) {
-        ctx.strokeStyle = penStyle.color;
-        ctx.lineWidth = penStyle.width;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        ctx.stroke(path);
-      }
+      ctx.fill(path);
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
   }
 
   function stopDrawing() {
