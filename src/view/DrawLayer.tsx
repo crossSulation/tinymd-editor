@@ -345,6 +345,25 @@ export function DrawLayer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const selectionActionsRef = useRef<HTMLDivElement | null>(null);
   const drawingRef = useRef(false);
+  // Watches the ink SVG layer's OWN measurement inputs (`.ProseMirror`/
+  // `.chunk-slot`, same selector as `measureContentExtent`) directly,
+  // rather than guessing how long after some OTHER trigger (keyboard
+  // open/close, a resize) their real layout has settled -- a real,
+  // confirmed gap: a keyboard-driven staggered re-measurement (next frame,
+  // a frame after that, a 250ms fallback) was STILL too early, since the
+  // virtualized controller's own chunk-height recalculation
+  // (`handleResize`'s `sync()` call) is `async` and its actual DOM
+  // reposition/resize can land an unknown, uncapped amount of time later.
+  // Observing the content elements THEMSELVES sidesteps the entire
+  // "how many frames/ms to wait" question: whenever any of them actually
+  // resizes, for ANY reason, this fires -- no assumption about what
+  // triggered it or how long it takes. `contentResizeTargetsRef` tracks
+  // which elements are currently observed so `syncContentResizeObserver`
+  // (called from `ensureInkSvgLayer`, which already runs on every
+  // `redrawAll`) can observe newly-mounted ones and unobserve removed ones
+  // without blindly disconnecting/reobserving everything each time.
+  const contentResizeObserverRef = useRef<ResizeObserver | null>(null);
+  const contentResizeTargetsRef = useRef<Set<HTMLElement>>(new Set());
   // Every completed stroke, as vector data -- the source of truth this
   // canvas is repainted FROM (on scroll, on resize, on every doc-changing
   // transaction) rather than relying on whatever pixels already happen to
@@ -982,7 +1001,31 @@ export function DrawLayer({
     const extent = measureContentExtent(scroller);
     svg.style.width = `${extent.width}px`;
     svg.style.height = `${extent.height}px`;
+    syncContentResizeObserver(scroller);
     return svg;
+  }
+
+  // Keeps `contentResizeObserverRef` watching exactly the elements
+  // `measureContentExtent` currently reads from -- diffed against
+  // `contentResizeTargetsRef` so this is a no-op (no new `.observe()`/
+  // `.unobserve()` calls) on the common case where the mounted set hasn't
+  // changed since the last call. Observing an element ResizeObserver
+  // wasn't already watching schedules an initial callback asynchronously
+  // (never synchronously, per spec), so calling this from inside
+  // `ensureInkSvgLayer` -- itself called from every `redrawAll`, including
+  // ones THIS SAME observer's callback triggers -- can't recurse/loop:
+  // re-observing an element already in the set is a guaranteed no-op, and
+  // a genuinely NEW element only schedules one further async callback.
+  function syncContentResizeObserver(scroller: HTMLElement) {
+    if (!contentResizeObserverRef.current) {
+      contentResizeObserverRef.current = new ResizeObserver(() => redrawAll(getScrollTop()));
+    }
+    const observer = contentResizeObserverRef.current;
+    const current = new Set(scroller.querySelectorAll<HTMLElement>(":scope > .ProseMirror, :scope > .chunk-slot"));
+    const previous = contentResizeTargetsRef.current;
+    for (const el of current) if (!previous.has(el)) observer.observe(el);
+    for (const el of previous) if (!current.has(el)) observer.unobserve(el);
+    contentResizeTargetsRef.current = current;
   }
 
   // Measures the REAL content elements' own natural extent directly --
@@ -1023,26 +1066,63 @@ export function DrawLayer({
   // calculation. Measuring `.chunk-slot` directly is both the element
   // that's ACTUALLY a direct child and the one whose `offsetTop` already
   // correctly reflects VirtualLayout's own position tracking (slot.style.top
-  // is set explicitly by the controller, not just measured). Accepted,
-  // bounded imprecision: a slot current `content-visibility: auto` is
-  // SKIPPING (off-screen, not near the viewport) can report its own
-  // `containIntrinsicSize` ESTIMATE rather than its true rendered height --
-  // the same approximate-until-re-measured tolerance `VirtualLayout`'s own
-  // height tracking already accepts elsewhere in this app, not something
-  // this measurement needs to solve more precisely than the system it's
-  // reading from already does. `offsetTop`/`offsetLeft` are relative to
-  // the nearest positioned ancestor, which for every matched element here
-  // is the scroller itself (`.milkdown`/`.editor-mount-virtualized`, both
-  // `position: relative`) -- exactly the same origin `toScrollSpacePoints`
-  // already measures against via `scrollerRect`.
+  // is set explicitly by the controller, not just measured). `offsetTop`/
+  // `offsetLeft` are relative to the nearest positioned ancestor, which for
+  // every matched element here is the scroller itself (`.milkdown`/
+  // `.editor-mount-virtualized`, both `position: relative`) -- exactly the
+  // same origin `toScrollSpacePoints` already measures against via
+  // `scrollerRect`.
+  //
+  // **Superseded**: this function used to leave a slot's own
+  // `content-visibility: auto` alone while reading `offsetHeight`,
+  // documented at the time as an "accepted, bounded imprecision" on the
+  // theory that it only affected off-screen slots VirtualLayout's own
+  // height-tracking already tolerates being approximate. That assumption
+  // was wrong for THIS use case specifically, confirmed directly by a real
+  // user report: a chunk's `containIntrinsicSize` ESTIMATE (`chunkMount.ts`'s
+  // crude char-count heuristic) has no idea about the deliberate
+  // `min-height: 60vh` + `padding-bottom: 8rem` click-past-end rule a last
+  // (or, on a multi-page document, every) chunk gets -- so while a
+  // relevant, currently-visible chunk's own content-visibility skip-state
+  // hadn't yet caught up with a just-finished layout change (confirmed via
+  // the keyboard-close case, though nothing about this is keyboard-
+  // specific), its measured height came back far SHORTER than its real
+  // rendered box, leaving the ink layer too short to paint strokes in the
+  // newly-revealed area at all -- a real, user-visible defect, not an
+  // internal bookkeeping approximation. Fixed the same way
+  // `virtualizedEditorController.ts`'s own `measure()` already does for the
+  // identical underlying gap: force `content-visibility: visible`
+  // immediately around the read, then restore whatever it was.
   function measureContentExtent(scroller: HTMLElement): { width: number; height: number } {
     let width = 0;
     let height = 0;
     const content = scroller.querySelectorAll<HTMLElement>(":scope > .ProseMirror, :scope > .chunk-slot");
     for (const el of content) {
+      const prevVisibility = el.style.contentVisibility;
+      el.style.contentVisibility = "visible";
       width = Math.max(width, el.offsetLeft + el.offsetWidth);
       height = Math.max(height, el.offsetTop + el.offsetHeight);
+      el.style.contentVisibility = prevVisibility;
     }
+    // Floor, not a replacement for the per-element measurement above --
+    // `scroller` IS `.editor-mount` itself for the virtualized path
+    // (`VirtualizedEditorBody.tsx` renders one element with BOTH
+    // `editor-mount` and `editor-mount-virtualized` classes, confirmed
+    // directly, not assumed) and is `.milkdown` for the single-instance
+    // path, which itself flexes to fill `.editor-mount`'s own available
+    // space -- either way, `scroller.clientHeight` is the editor's
+    // CURRENTLY VISIBLE viewport height, confirmed directly (real device,
+    // post-keyboard-close) to equal `.editor-mount`'s own real on-screen
+    // height. The per-element sum above should already reach at least
+    // this far, by design (every chunk's own `min-height: 60vh` +
+    // `padding-bottom: 8rem` click-past-end rule), but guarantees nothing
+    // if some OTHER mounted-but-not-last chunk's own measurement is still
+    // off for an unrelated reason -- this floor makes the ink layer's
+    // worst case "exactly the visible viewport," never shorter than what
+    // the user can see and draw into right now, independent of whether
+    // every individual chunk measurement above is itself perfectly
+    // accurate at this exact instant.
+    height = Math.max(height, scroller.clientHeight);
     return { width, height };
   }
 
@@ -1138,7 +1218,20 @@ export function DrawLayer({
   // edit that remapped positions, a resize/reflow), just touching each
   // stroke's own DOM element independently rather than re-rasterizing
   // everything from scratch onto a shared canvas.
+  //
+  // `ensureInkSvgLayer()` is called HERE unconditionally, not left to run
+  // only as a side effect of the per-stroke loop below -- a real,
+  // confirmed gap: `renderStrokeToSvg` (which is what actually calls
+  // `ensureInkSvgLayer` to re-measure the layer's own width/height) only
+  // ever runs once per EXISTING stroke, so a document with zero strokes
+  // (or simply not yet drawn on this session) never re-measured the layer
+  // at all, no matter how many times `redrawAll` itself ran in response to
+  // scroll/resize/keyboard changes -- confirmed directly as the reason the
+  // layer kept the keyboard-open height even after several staggered
+  // re-measurement attempts, since every one of those was, in fact, a
+  // no-op for a strokeless document.
   function syncAllStrokesSvg(scrollTop: number) {
+    ensureInkSvgLayer();
     for (const stroke of strokesRef.current) renderStrokeToSvg(stroke, scrollTop);
   }
 
@@ -1392,8 +1485,12 @@ export function DrawLayer({
       // ever leaving a dangling layer behind.
       svgRootRef.current?.remove();
       svgRootRef.current = null;
+      contentResizeObserverRef.current?.disconnect();
+      contentResizeObserverRef.current = null;
+      contentResizeTargetsRef.current = new Set();
     };
   }, []);
+
 
   // A pure scroll, on its own, no longer needs this file to do ANYTHING to
   // keep completed/persisted ink aligned with the content it's drawn over
