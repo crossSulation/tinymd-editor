@@ -22,6 +22,7 @@ import { createClickPastEndPlugin } from "./clickPastEnd";
 import { createCodeBlockExitKeymap } from "./codeBlockExitKeymap";
 import { createCodeBlockLongPressPlugin } from "./codeBlockLongPress";
 import { createBlockSelectPlugin } from "./blockSelect";
+import { smartMarkdownPaste } from "./smartPaste";
 import { scheduleCodeBlockEditButtons } from "./codeBlockEditButton";
 import type { CodeBlockEditRequest } from "./codeBlockEdit";
 import { codeWrapCompartment, wrapExtension } from "./codeBlockWrap";
@@ -193,6 +194,12 @@ export function buildMilkdownEditor(opts: BuildMilkdownEditorOptions): MilkdownE
     .use(gfm)
     .use(listener)
     .use(history)
+    // Registered BEFORE `clipboard` deliberately -- see smartMarkdownPaste's
+    // own doc comment: ProseMirror tries each plugin's `handlePaste` prop in
+    // plugin-registration order, first truthy return wins, so this needs to
+    // get a look at a paste BEFORE Milkdown's own clipboard plugin decides
+    // to parse it as HTML instead of markdown.
+    .use(smartMarkdownPaste)
     .use(clipboard)
     // Registered BEFORE `cursor` deliberately, not just alphabetically --
     // see imagePastePlugin's own doc comment for why: `@milkdown/kit/plugin/cursor`
