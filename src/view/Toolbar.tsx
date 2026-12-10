@@ -121,6 +121,20 @@ export interface ToolbarProps {
   anchorMode: DrawAnchorMode;
   onAnchorModeChange: (mode: DrawAnchorMode) => void;
   /**
+   * False on a virtualized (chunked) document, where "sketch" mode has no
+   * persistence mechanism at all -- capturePoint() tags a point "sketch"
+   * regardless of document size, but the virtualized path's own stopDrawing
+   * only ever syncs "pm-chunk"/"pm-chunk-rigid" points, so a sketch-kind
+   * stroke is silently never saved. Editor.tsx already defaults anchorMode
+   * to "pin" there for exactly this reason, but a user could still manually
+   * tap Sketch and lose a drawing with zero feedback -- confirmed directly
+   * as a real, reported case, not theoretical. Disabling the toggle itself
+   * (rather than implementing real chunk-aware sketch persistence, a much
+   * bigger, previously-declined feature) keeps the UI from ever offering a
+   * choice that silently fails.
+   */
+  sketchAnchorAvailable: boolean;
+  /**
    * UX_PLAN.md Phase 11 -- which of the Rectangle/Lasso selection tools (if
    * either) is toggled on, an axis orthogonal to `anchorMode`/`penStyle`
    * above (see `SelectionTool`'s own doc comment, drawTypes.ts). Only
@@ -350,6 +364,7 @@ export function Toolbar({
   onPenStyleChange,
   anchorMode,
   onAnchorModeChange,
+  sketchAnchorAvailable,
   selectionTool,
   onSelectionToolChange,
   drawDisabled,
@@ -529,10 +544,11 @@ export function Toolbar({
       <button
         type="button"
         className="mode-header-button"
-        title="Sketch (fixed position, saved)"
+        title={sketchAnchorAvailable ? "Sketch (fixed position, saved)" : "Sketch (not available -- strokes wouldn't save on this large document)"}
         aria-label="Sketch"
         aria-pressed={anchorMode === "sketch"}
         data-active={anchorMode === "sketch" || undefined}
+        disabled={!sketchAnchorAvailable}
         onClick={() => onAnchorModeChange("sketch")}
       >
         ☁

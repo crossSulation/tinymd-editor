@@ -601,6 +601,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           onClearDrawing={() => drawClearHandlerRef.current?.()}
           anchorMode={anchorMode}
           onAnchorModeChange={setAnchorMode}
+          sketchAnchorAvailable={!isVirtualized}
           selectionTool={selectionTool}
           onSelectionToolChange={setSelectionTool}
           pagingMode={pagingMode}
