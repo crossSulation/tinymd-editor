@@ -12,6 +12,7 @@ import { TEXT_COLORS, isTextColorActive } from "./textColor";
 import { applyCodeWrapToAll } from "./codeBlockWrap";
 import { CELL_COLORS, toggleHeaderColumn, setCellColor, fillColumnColor } from "./tableCosmetics";
 import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode, type SelectionTool } from "./drawTypes";
+import { getSelectedBlockMarkdown } from "./blockContent";
 
 // Best-guess group-panel height for the very first open, before any real
 // keyboard height has been observed on this device (e.g. the editor was
@@ -873,6 +874,27 @@ export function Toolbar({
     view.dispatch(view.state.tr.deleteSelection());
   };
 
+  // Copies the selected block's own markdown (not its plain rendered text)
+  // to the clipboard -- same "works for any block type" generality as
+  // Delete, via `blockContent.ts`'s `getSelectedBlockMarkdown`. `editor` is
+  // the Milkdown `Editor` instance itself (not this app's own `<Editor>`
+  // component), already a prop here for other command dispatch -- `.ctx` is
+  // the same context every other `blockContent.ts` caller in this app
+  // already uses (see Editor.tsx's own `replaceSelectedBlockContent`/
+  // `insertBlockContentAfterSelected` calls). `navigator.clipboard.writeText`
+  // requires a secure context (https/localhost) -- already true everywhere
+  // this app runs (the dev server, a packaged Tauri app, or a production
+  // host serving the COOP/COEP headers OPFS already requires) -- and is
+  // swallowed on failure (e.g. a permission prompt the user dismissed)
+  // rather than throwing, since there's no good recovery for a toolbar
+  // button click other than silently not copying.
+  const copySelectedBlock = () => {
+    if (!editor) return;
+    const markdown = getSelectedBlockMarkdown(editor.ctx);
+    if (markdown === null) return;
+    void navigator.clipboard.writeText(markdown).catch(() => {});
+  };
+
   // The rich, editor-command content (format row / group panel / media row)
   // only ever makes sense in Text mode, and is additionally suppressed
   // while focus is inside a code block (see useToolbarSuppressed above) --
@@ -938,6 +960,16 @@ export function Toolbar({
               all to reach. Delete still goes through long-press + this
               contextual row, unchanged -- only the "open the editor" half
               moved. */}
+          <button
+            type="button"
+            className="toolbar-button"
+            title="Copy"
+            aria-label="Copy"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={copySelectedBlock}
+          >
+            📋
+          </button>
           <button
             type="button"
             className="toolbar-button"

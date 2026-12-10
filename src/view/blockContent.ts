@@ -1,5 +1,5 @@
 import type { Ctx } from "@milkdown/kit/ctx";
-import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
+import { editorViewCtx, parserCtx, schemaCtx, serializerCtx } from "@milkdown/kit/core";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { Fragment } from "@milkdown/kit/prose/model";
 
@@ -66,4 +66,25 @@ export function insertBlockContentAfterSelected(ctx: Ctx, markdown: string): boo
   if (!content) return false;
   view.dispatch(view.state.tr.insert(selection.to, content));
   return true;
+}
+
+// The inverse of `replaceSelectedBlockContent`'s own parse step: serializes
+// whatever is currently selected as a whole block back to its own markdown
+// string -- e.g. for a toolbar "Copy" action on a selected block (any type,
+// same `selectedBlockType` selection this file's other two functions act
+// on). `serializerCtx`'s own function expects a full "doc"-shaped node, the
+// same thing every other caller in this app already hands it
+// (`editor.ctx.get(editorViewCtx).state.doc`, see Editor.tsx/chunkMount.ts)
+// -- a single selected BLOCK node isn't itself one, so it's wrapped in a
+// throwaway doc (`schema.topNodeType.create(null, selection.node)`) purely
+// to satisfy that shape, not written anywhere or dispatched as a real
+// transaction.
+export function getSelectedBlockMarkdown(ctx: Ctx): string | null {
+  const view = ctx.get(editorViewCtx);
+  const { selection } = view.state;
+  if (!(selection instanceof NodeSelection)) return null;
+  const schema = ctx.get(schemaCtx);
+  const wrapperDoc = schema.topNodeType.create(null, selection.node);
+  const serialize = ctx.get(serializerCtx);
+  return serialize(wrapperDoc);
 }
