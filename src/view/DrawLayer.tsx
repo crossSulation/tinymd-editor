@@ -495,6 +495,32 @@ export function DrawLayer({
   // all carry the identical `pos`, not just a coincidence of where the
   // pointer happened to move.
   const rigidAnchorRef = useRef<RigidAnchor | null>(null);
+  // The rigid anchor's own on-screen coords (`coordsAtPos(anchor.pos, -1)`),
+  // resolved ONCE per gesture alongside `rigidAnchorRef` itself, not
+  // recomputed on every move. This used to be a fresh `coordsAtPos` call on
+  // EVERY accepted pointermove sample (one per ~16ms while drawing) --
+  // real, measurable per-move cost that's needless for exactly the same
+  // reason `resolvedPointsRef`'s own doc comment already established
+  // elsewhere in this file: DrawLayer is only active in Draw mode, which is
+  // mutually exclusive with the text focus a scroll/transaction/resize
+  // would need, so nothing can change the anchor's own rendered position
+  // mid-gesture -- `coordsAtPos(anchor.pos)` is deterministically the same
+  // answer every time it's asked within one stroke. On a virtualized
+  // document (where "pin" is the forced, only available anchor mode -- see
+  // DrawAnchorMode's own doc comment), this was the dominant per-move cost
+  // during live drawing, visibly less fluent than the single-instance
+  // path's own default ("sketch", which needs no coordsAtPos at all) --
+  // confirmed as a real, reported gap, not theoretical. A rarer, more
+  // serious consequence of recomputing per move: the previous version's
+  // `catch` on a failed `coordsAtPos` call fell through to a "scroll"-kind
+  // point for THAT ONE sample, silently mixing point kinds within a single
+  // stroke -- a "scroll" point resolves via a completely different
+  // coordinate scheme (`yDoc - scrollTop`) than its "pin"-chunk siblings
+  // (`coordsAtPos(anchor.pos) + dx/dy`), so that one sample could visibly
+  // fail to track its neighbors once redrawn, reading as a broken/gapped
+  // line. Resolving once removes the recurring exposure to that failure
+  // mode entirely, not just its cost.
+  const rigidAnchorCoordsRef = useRef<{ left: number; top: number } | null>(null);
   // Fixed at the CURRENT gesture's own `pointerdown` timestamp -- separate
   // from pen-engine's own internal sample-rate-throttle origin (which is
   // overwritten by every later accepted move; see beginPenGesture/
@@ -703,7 +729,10 @@ export function DrawLayer({
         const liveEditor = anchor.kind === "pm-rigid" ? editorRef.current : (getChunkEditorRef.current?.(anchor.chunkId) ?? null);
         if (liveEditor) {
           try {
-            const coords = liveEditor.ctx.get(editorViewCtx).coordsAtPos(anchor.pos, -1);
+            if (!rigidAnchorCoordsRef.current) {
+              rigidAnchorCoordsRef.current = liveEditor.ctx.get(editorViewCtx).coordsAtPos(anchor.pos, -1);
+            }
+            const coords = rigidAnchorCoordsRef.current;
             const dx = event.clientX - coords.left;
             const dy = event.clientY - coords.top;
             return anchor.kind === "pm-rigid"
@@ -1660,6 +1689,7 @@ export function DrawLayer({
     // resolves a new one when this is null, so every later point of THIS
     // gesture reuses whatever the first point resolves below.
     rigidAnchorRef.current = null;
+    rigidAnchorCoordsRef.current = null;
     // Resets pen-engine's own live point buffer AND its sample-rate-throttle
     // origin to THIS gesture's own start timestamp -- not left at whatever
     // the previous gesture last set it to (a new stroke started very soon
@@ -1848,6 +1878,7 @@ export function DrawLayer({
     pointsRef.current = [];
     resetPenGesture();
     rigidAnchorRef.current = null;
+    rigidAnchorCoordsRef.current = null;
     pressuresRef.current = null;
   }
 
@@ -1865,6 +1896,7 @@ export function DrawLayer({
     pointsRef.current = [];
     resetPenGesture();
     rigidAnchorRef.current = null;
+    rigidAnchorCoordsRef.current = null;
     pressuresRef.current = null;
     redrawAll(getScrollTop());
   }
