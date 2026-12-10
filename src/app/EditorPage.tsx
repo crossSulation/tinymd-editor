@@ -386,6 +386,19 @@ export function EditorPage({ docId, onOpenDoc, onExpandSidebar, onOpenDrawer, on
         </button>
       </div>
       <Editor
+        // `isVirtualized` (and several other "decided once at mount, not
+        // reactive" bits of state -- anchorMode's default, pagingMode, etc.)
+        // is computed via `useMemo(..., [])` specifically so it never
+        // recomputes mid-document. That's only correct if a NEW document
+        // actually gets a NEW Editor instance -- without this key, React
+        // reuses the same instance across a docId change (this component
+        // itself persists across navigations, by design, to keep its own
+        // save/flush effects coherent), and `initialMarkdown`'s length check
+        // would silently carry over whatever the FIRST document loaded into
+        // this Editor decided, e.g. a large document's `isVirtualized: true`
+        // staying stuck for every smaller document opened afterward in the
+        // same session -- confirmed directly as a real, reported bug.
+        key={docId}
         ref={editorRef}
         className="editor-surface"
         initialMarkdown={initialMarkdown}
