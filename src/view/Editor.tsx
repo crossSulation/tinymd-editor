@@ -17,6 +17,7 @@ import { penEngineReady } from "./freehandStroke";
 import { VirtualizedEditorBody } from "./VirtualizedEditorBody";
 import { VirtualizedEditorController } from "./virtualizedEditorController";
 import { useKeyboardInset } from "./useKeyboardInset";
+import { useContentPinchZoom } from "./useContentPinchZoom";
 import { MermaidEditorModal } from "./MermaidEditorModal";
 import { insertMermaidDiagram, replaceMermaidDiagram, type MermaidEditRequest } from "./mermaidPreview";
 import { CodeBlockEditorModal } from "./CodeBlockEditorModal";
@@ -160,6 +161,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   ref,
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
@@ -173,6 +175,16 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   const [commands, setCommands] = useState<EditorCommands | null>(null);
   const [, bumpTick] = useState(0);
   const [mode, setMode] = useState<EditorMode>("text");
+  // Text-mode only -- Draw mode's own two-finger gesture (DrawLayer.tsx's
+  // pan-the-real-scroll-position handler, attached directly to its own
+  // canvas) already owns two-finger touch there, and persisting a zoom
+  // transform into Draw mode would break DrawLayer's own ink-selection UI
+  // (see useContentPinchZoom.ts's own doc comment) -- so entering Draw
+  // mode also resets zoom back to 1x. Two-finger drag-to-pan is scoped to
+  // the single-instance (non-virtualized) path only -- see the hook's own
+  // `allowPan` doc comment for why panning a virtualized document can't
+  // safely reach content past whatever chunks are currently mounted.
+  useContentPinchZoom(contentRef, mode === "text", !isVirtualized);
   const [penStyle, setPenStyle] = useState<PenStyle>(PEN_STYLES[0]!);
   // "sketch" is the app-wide default (requested directly) EXCEPT on the
   // virtualized path, where it has no persistence mechanism at all --
@@ -522,7 +534,7 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
           </button>
         </div>
       )}
-      <div className="editor-content">
+      <div className="editor-content" ref={contentRef}>
         {isVirtualized ? (
           <VirtualizedEditorBody
             initialMarkdown={initialMarkdown}

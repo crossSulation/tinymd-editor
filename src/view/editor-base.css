@@ -17,6 +17,16 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  /* useContentPinchZoom.ts applies `transform: translate(...) scale(...)`
+     directly to this element -- a CSS transform doesn't change the
+     element's own LAYOUT box, only what's painted, so scaling up (or
+     panning) visually overflows this box's own bounds unless contained.
+     Clips the zoomed/panned content to the editor's own visible area
+     instead of letting it bleed over ModeHeader/Toolbar (siblings of this
+     element, outside it) -- the same "contained" feel a native pinch-zoom
+     viewport has. `.milkdown`'s own independent `overflow-y: auto`
+     scrolling (a descendant, not this element) is unaffected either way. */
+  overflow: hidden;
 }
 
 .editor-mount {
