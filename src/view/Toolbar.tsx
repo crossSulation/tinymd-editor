@@ -13,6 +13,7 @@ import { applyCodeWrapToAll } from "./codeBlockWrap";
 import { CELL_COLORS, toggleHeaderColumn, setCellColor, fillColumnColor } from "./tableCosmetics";
 import { PEN_STYLES, type EditorMode, type PenStyle, type DrawAnchorMode, type SelectionTool } from "./drawTypes";
 import { getSelectedBlockMarkdown } from "./blockContent";
+import { readClipboardText } from "./clipboardRead";
 
 // Best-guess group-panel height for the very first open, before any real
 // keyboard height has been observed on this device (e.g. the editor was
@@ -1032,6 +1033,38 @@ export function Toolbar({
             onClick={() => view.dom.blur()}
           >
             ⌨
+          </button>
+          {/* An in-app Paste action -- needed because this app's Android
+              WebView denies `navigator.clipboard.readText()` outright (a
+              real, confirmed NotAllowedError, not assumed), and the
+              platform's own native "Paste" affordance (long-press context
+              menu) isn't guaranteed available either. `readClipboardText`
+              (clipboardRead.ts) reads the OS clipboard via a native Tauri
+              bridge on Tauri/Android, or the Web Clipboard API on plain
+              web. Dispatching a genuine synthetic `paste` ClipboardEvent
+              (rather than inserting the text directly) routes it through
+              the SAME handlePaste pipeline a real OS paste would --
+              smartMarkdownPaste.ts/Milkdown's own clipboard plugin, so
+              markdown-shaped clipboard text (e.g. this toolbar's own
+              block-selection Copy output) still reconstructs real nodes
+              (a code block, etc.) rather than landing as inert text. */}
+          <button
+            type="button"
+            className="toolbar-button"
+            title="Paste"
+            aria-label="Paste"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              void readClipboardText().then((text) => {
+                if (!text) return;
+                const dt = new DataTransfer();
+                dt.setData("text/plain", text);
+                const pasteEvent = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+                view.dom.dispatchEvent(pasteEvent);
+              });
+            }}
+          >
+            📥
           </button>
           {/* Explicit, discoverable way to start drawing from Text mode,
               distinct from "Hide keyboard" above even though both end up

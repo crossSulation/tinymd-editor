@@ -24,6 +24,7 @@ log = "0.4"
 tauri = { version = "2.12.4", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-sql = { version = "2.6.0", features = ["sqlite"] }
+tauri-plugin-clipboard-manager = "2.5.0"
 
 # Disabled: recurring rustc 1.96.0 ICE ("no entry found for key" in
 # rustc_metadata::rmeta::encoder::encode_metadata, a known incremental-
